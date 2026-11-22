@@ -80,7 +80,6 @@ EXTERN ChangeDisplaySettingsExA:PROC
 
 ; ---- winsock imports (ws2_32) ----
 EXTERN WSAStartup:PROC
-EXTERN WSACleanup:PROC
 EXTERN WSAGetLastError:PROC
 EXTERN socket:PROC
 EXTERN setsockopt:PROC
@@ -133,8 +132,6 @@ szAdbTail_len equ $ - szAdbTail - 1
 szCrLf    db 13, 10, 0
 szAdbCmd  db "adb.exe devices", 0
 szAdbRev  db "adb.exe reverse tcp:27315 tcp:27315", 0
-szAdbRevTail db "adb reverse:", 13, 10, 0
-szAdbRevTail_len equ $ - szAdbRevTail - 1
 szVddEnable  db "pnputil.exe /enable-device ""ROOT\DISPLAY\0000""", 0
 szVddDisable db "pnputil.exe /disable-device ""ROOT\DISPLAY\0000""", 0
 szPlatTools  db "\platform-tools\adb.exe", 0
@@ -142,7 +139,16 @@ szAdbBare    db "adb.exe devices", 0
 szTailMtt    db "MTT", 0
 szVddPhMsg   db "VDD: removing phantom monitor: ", 0
 szHostDev    db "host:devices", 0
-szHostTrans  db "host:transport:", 0
+szHostTrans  db "host:transport-any", 0
+szTabletProbe label byte
+    db "shell:w=$(dumpsys power 2>/dev/null|grep -m1 '^[[:space:]]*mWakefulness='); "
+    db "case ""$w"" in *=Awake);;*=Asleep|*=Dozing|*=Dreaming) echo SCREEN_OFF;exit;;*) exit 0;;esac; "
+    db "p=$(dumpsys window policy 2>/dev/null); "
+    db "g(){ printf '%s\n' ""$p""|grep -Eq ""^[[:space:]]*$1$""; }; "
+    db "k='(showing|mIsShowing)='; "
+    db "if g 'screenState=SCREEN_STATE_(OFF|TURNING_.*)'; then echo SCREEN_OFF; "
+    db "elif g ""${k}true""; then echo LOCKED; "
+    db "elif g ""${k}false"" && { ! g 'screenState=.*' || g 'screenState=SCREEN_STATE_ON'; }; then printf READY; fi", 0
 szRevFwd     db "reverse:forward:tcp:27315;tcp:27315", 0
 szAmShell    db "shell:am start -n com.seconddisplay.client/.MainActivity", 0
 szOkay       db "OKAY", 0
@@ -350,6 +356,7 @@ dispMon   db 164 dup(?)        ; nested DISPLAY_DEVICEA for the PnP id
 adbSock   dd ?                 ; one adb-link socket, reused while the server is up
 adbFrame  db 520 dup(?)        ; framed service buffer for adb-link sends
 adbResp   db 4096 dup(?)       ; adb-link response payload scratch
+tabletReady dd ?               ; written by the readiness watcher, read by the main thread
 
 wsaData   db 512 dup(?)        ; WSADATA
 sa2       db 16 dup(?)         ; sockaddr_in
@@ -808,7 +815,7 @@ detach_done:
 detach_vdd_monitors endp
 
 ; Fire-and-forget hidden process (no pipe, no console flash):
-; rcx = command string. Uses adbPath when the command starts with "adb" or "pnputil".
+; rcx = command string. Resolves adb commands through the bundled adb path.
 run_hidden proc
     push    rbx
     sub     rsp, 70h
@@ -825,11 +832,9 @@ hidden_zero:
     mov     dword ptr [r14], 104
     mov     dword ptr [r14+60], STARTF_USESTDHANDLES + 1  ; USESTDHANDLES|USESHOWWINDOW
     mov     word ptr [r14+68], 0        ; wShowWindow = SW_HIDE
-    ; if command starts with 'a' ("adb...") or 'p' ("pnputil..."), prefix bundled adb dir
+    ; only adb commands use the bundled adb path
     mov     al, byte ptr [rbx]
     cmp     al, 'a'
-    je      hidden_use_adb
-    cmp     al, 'p'
     jne     hidden_direct
 hidden_use_adb:
     lea     rcx, outBuf
@@ -839,7 +844,7 @@ hidden_use_adb:
     inc     rax
     mov     rcx, rax
     mov     rdx, rbx
-    ; skip the bare exe name ("adb.exe " or "pnputil.exe " -> past first space)
+    ; skip the bare adb.exe name
 hidden_skip:
     mov     al, byte ptr [rdx]
     test    al, al
@@ -903,7 +908,8 @@ adb_strlen endp
 ; adb_link_connect: open a blocking TCP socket to 127.0.0.1:5037 with a ~1.5s
 ; connect timeout. Returns eax = socket, or -1.
 adb_link_connect proc
-    sub     rsp, 58h
+    push    rbx
+    sub     rsp, 50h
     mov     ecx, AF_INET
     mov     edx, SOCK_STREAM
     mov     r8d, IPPROTO_TCP
@@ -968,14 +974,16 @@ alc_block:
     lea     r8, [rsp+30h]
     call    ioctlsocket
     mov     eax, ebx
-    add     rsp, 58h
+    add     rsp, 50h
+    pop     rbx
     ret
 alc_close:
     mov     ecx, ebx
     call    closesocket
 alc_fail:
     mov     eax, -1
-    add     rsp, 58h
+    add     rsp, 50h
+    pop     rbx
     ret
 adb_link_connect endp
 
@@ -1058,6 +1066,7 @@ adb_link_recv_all proc
     push    rbx
     push    rsi
     push    rdi
+    sub     rsp, 20h
     mov     ebx, ecx
     mov     rsi, rdx
     mov     edi, r8d
@@ -1076,12 +1085,14 @@ alr_loop:
     jnz     alr_loop
 alr_ok:
     xor     eax, eax
+    add     rsp, 20h
     pop     rdi
     pop     rsi
     pop     rbx
     ret
 alr_fail:
     mov     eax, 1
+    add     rsp, 20h
     pop     rdi
     pop     rsi
     pop     rbx
@@ -1180,8 +1191,8 @@ alq_fail:
     ret
 adb_link_query endp
 
-; adb_link_transport: rcx = serial string, rdx = local service, r8 = out buffer,
-; r9d = out cap. Two-step host:transport + local service, streams output until EOF.
+; adb_link_transport: rcx = transport selector, rdx = local service, r8 = out buffer,
+; r9d = out cap. Selects the transport, then streams the local service until EOF.
 ; Returns eax = byte count, or -1.
 adb_link_transport proc
     push    rbx
@@ -1190,8 +1201,8 @@ adb_link_transport proc
     push    r12
     push    r13
     push    r14
-    sub     rsp, 60h
-    mov     r12, rcx              ; serial
+    sub     rsp, 68h
+    mov     r12, rcx              ; transport selector
     mov     r13, rdx              ; local service
     mov     r14, r8               ; out buffer
     mov     dword ptr [rsp+20h], r9d  ; out cap
@@ -1199,15 +1210,8 @@ adb_link_transport proc
     cmp     eax, -1
     je      alt_fail
     mov     ebx, eax
-    ; build "host:transport:<serial>" in adbFrame via outBuf scratch
-    lea     rcx, outBuf
-    lea     rdx, szHostTrans
-    call    copy_z
-    mov     rcx, rax
-    mov     rdx, r12
-    call    copy_z
     mov     ecx, ebx
-    lea     rdx, outBuf
+    mov     rdx, r12
     call    adb_link_send
     test    eax, eax
     jnz     alt_close
@@ -1261,7 +1265,7 @@ alt_stream_done:
     mov     ecx, ebx
     call    closesocket
     mov     eax, edi
-    add     rsp, 60h
+    add     rsp, 68h
     pop     r14
     pop     r13
     pop     r12
@@ -1274,7 +1278,7 @@ alt_close:
     call    closesocket
 alt_fail:
     mov     eax, -1
-    add     rsp, 60h
+    add     rsp, 68h
     pop     r14
     pop     r13
     pop     r12
@@ -1284,6 +1288,51 @@ alt_fail:
     ret
 adb_link_transport endp
 
+; Gate VDD on an explicit READY from the same single ADB transport used by adb reverse.
+probe_tablet_ready proc
+    sub     rsp, 28h
+    lea     rcx, szHostTrans
+    lea     rdx, szTabletProbe
+    lea     r8, adbResp
+    mov     r9d, 16
+    call    adb_link_transport
+    cmp     eax, 5
+    jne     probe_not_ready
+    cmp     dword ptr [adbResp], 44414552h  ; "READ"
+    jne     probe_not_ready
+    cmp     byte ptr [adbResp+4], 'Y'
+    jne     probe_not_ready
+    mov     eax, 1
+    jmp     probe_done
+probe_not_ready:
+    xor     eax, eax
+probe_done:
+    add     rsp, 28h
+    ret
+probe_tablet_ready endp
+
+; Poll in the background so ADB cannot stall the capture loop.
+watch_tablet_ready proc
+    push    rbx
+    sub     rsp, 20h
+    xor     ebx, ebx
+watch_poll:
+    mov     ecx, 1000
+    call    Sleep
+    call    probe_tablet_ready
+    test    eax, eax
+    jz      watch_missing
+    xor     ebx, ebx
+    mov     dword ptr [tabletReady], 1
+    jmp     watch_poll
+watch_missing:
+    inc     ebx
+    cmp     ebx, 2
+    jb      watch_poll
+    mov     dword ptr [tabletReady], 0
+    mov     ebx, 2
+    jmp     watch_poll
+watch_tablet_ready endp
 ; adb_link_has_device: socket host:devices, scan for "<serial>\tdevice".
 ; Returns eax = 1 when any device is in "device" state, else 0.
 adb_link_has_device proc
@@ -1462,17 +1511,12 @@ run_adb_devices proc
     mov     edx, szAdbTail_len
     call    emit
     call    run_adb_cmd_fallback
-    jmp     adb_dev_rev
+    jmp     adb_dev_done
 adb_dev_fast:
     lea     rcx, szAdbLinkMsg
     mov     edx, szAdbLinkMsg_len
     call    emit
-adb_dev_rev:
-    lea     rcx, szAdbRevTail
-    mov     edx, szAdbRevTail_len
-    call    emit
-    lea     rcx, szAdbRev
-    call    run_hidden
+adb_dev_done:
     add     rsp, 28h
     ret
 run_adb_devices endp
@@ -1509,22 +1553,11 @@ disable_vdd proc
     ret
 disable_vdd endp
 
-; TCP self-test: listen on 0.0.0.0:27315, accept one client within 15s, decode its packet,
+; TCP self-test: listen on 0.0.0.0:27315 while the tablet is ready, decode its packet,
 ; answer a HELLO with READY. Mirrors the real handshake in host-rs/src/protocol.rs.
 run_tcp_selftest proc
     sub     rsp, 48h
 
-    ; ---- WSAStartup(MAKEWORD(2,2), &wsaData) ----
-    mov     ecx, 202h
-    lea     rdx, wsaData
-    call    WSAStartup
-    test    eax, eax
-    jz      ws_ok
-    lea     rcx, szWsaFail
-    call    emit_z
-    jmp     tcp_done
-
-ws_ok:
     ; Each serve cycle used to leave its listening and client sockets behind, so the next bind failed
     ; with WSAEACCES (10013) and the host churned: one session, then nothing. Close them first.
     mov     ecx, sockListen
@@ -1549,7 +1582,7 @@ ws_no_old_client:
     jne     sock_ok
     lea     rcx, szSockFail
     call    emit_z
-    jmp     ws_cleanup
+    jmp     tcp_done
 
 sock_ok:
     mov     sockListen, eax
@@ -1591,6 +1624,8 @@ bind_ok:
 
     ; ---- select loop waiting for client connection ----
 wait_client_loop:
+    cmp     dword ptr [tabletReady], 0
+    je      close_listen
     mov     dword ptr [fdset], 1
     mov     eax, sockListen
     mov     qword ptr [fdset+8], rax
@@ -1728,7 +1763,7 @@ send_ready:
     call    CreateThread
     mov     inputThreadH, rax
 
-    jmp     tcp_done                       ; do not close it, do not WSACleanup under it
+    jmp     tcp_done                       ; keep the session socket for streaming
 
 close_client:
     mov     ecx, sockClient
@@ -1737,9 +1772,7 @@ close_client:
 close_listen:
     mov     ecx, sockListen
     call    closesocket
-
-ws_cleanup:
-    call    WSACleanup
+    mov     dword ptr [sockListen], 0
 
 tcp_done:
     add     rsp, 48h
@@ -2340,6 +2373,8 @@ cgf_warmup:
     jnz     cgf_warmup
 
 cap_frame_begin:
+    cmp     dword ptr [tabletReady], 0
+    je      cap_frame_done
     cmp     dword ptr [useGdi], 0
     jne     cap_gdi_frame
 
@@ -4328,14 +4363,49 @@ main proc
     mov     edx, r15d
     call    emit
 
-    ; ---- adb devices ----
+    ; Winsock is shared by the ADB watcher and the session listener.
+    mov     ecx, 202h
+    lea     rdx, wsaData
+    call    WSAStartup
+    test    eax, eax
+    jz      main_winsock_ready
+    lea     rcx, szWsaFail
+    call    emit_z
+    jmp     done
+main_winsock_ready:
+    ; Start adb if necessary, then clear any virtual monitor left by a prior run.
     lea     rcx, szAdbTail
     mov     edx, szAdbTail_len
     call    emit
     call    run_adb_devices
+    call    probe_tablet_ready
+    mov     dword ptr [tabletReady], eax
+    test    eax, eax
+    jnz     start_tablet_watcher
+    call    disable_vdd
+start_tablet_watcher:
+    xor     ecx, ecx
+    xor     edx, edx
+    lea     r8, watch_tablet_ready
+    xor     r9d, r9d
+    mov     qword ptr [rsp+20h], 0
+    mov     qword ptr [rsp+28h], 0
+    call    CreateThread
+    test    rax, rax
+    jz      done
+    mov     rcx, rax
+    call    CloseHandle
 
     ; ---- TCP handshake: listen, take one client, answer READY ----
 serve_again:
+    cmp     dword ptr [tabletReady], 0
+    jne     tablet_ready_to_serve
+    mov     ecx, 500
+    call    Sleep
+    jmp     serve_again
+tablet_ready_to_serve:
+    lea     rcx, szAdbRev
+    call    run_hidden
     call    enable_vdd
     ; Marker: the crash follows a client abort, so the teardown steps are traced. The last one printed
     ; names the step that dies (the log's next "TCP listening" would mean everything above it survived).
@@ -4347,6 +4417,8 @@ serve_again:
     ; capture afterwards killed the host and why each session kept a whole device and duplication alive.
     call    release_previous_capture
     call    run_tcp_selftest
+    cmp     dword ptr [streamSock], 0
+    je      retry_when_ready
 
     ; ---- live loop: one encoder, one long-lived capture, frames handed over as they arrive ----
     mov     dword ptr [liveMode], 1
@@ -4373,6 +4445,12 @@ skip_stage_report:
 
     ; Back to listening: a host that exits when its client goes away leaves the tablet stuck on the
     ; last frame with nothing to reconnect to. Set the whole pipeline up again and serve the next one.
+    jmp     serve_again
+
+retry_when_ready:
+    call    disable_vdd
+    mov     ecx, 1000
+    call    Sleep
     jmp     serve_again
 
     mov     rcx, logHandle

@@ -182,25 +182,39 @@ pub fn firstDevice(out: []u8, timeout_ms: i32) bool {
     return false;
 }
 
-/// True when adb reports a connected, authorized tablet.
-pub fn tabletPresent() bool {
+/// True when the connected tablet explicitly reports that it is awake and unlocked.
+pub fn tabletReady() bool {
     var serial: [64]u8 = undefined;
-    if (firstDevice(&serial, 1500)) return true;
-    return adbSpawnDetect();
+    if (!firstDevice(&serial, 1500)) {
+        // The subprocess can start the adb server. Require a readiness result after it does.
+        if (!adbSpawnDetect() or !firstDevice(&serial, 1500)) return false;
+    }
+    const probe =
+        "shell:w=$(dumpsys power 2>/dev/null|grep -m1 '^[[:space:]]*mWakefulness='); " ++
+        "case \"$w\" in *=Awake);;*=Asleep|*=Dozing|*=Dreaming) echo SCREEN_OFF;exit;;*) exit 0;;esac; " ++
+        "p=$(dumpsys window policy 2>/dev/null); " ++
+        "g(){ printf '%s\\n' \"$p\"|grep -Eq \"^[[:space:]]*$1$\"; }; " ++
+        "k='(showing|mIsShowing)='; " ++
+        "if g 'screenState=SCREEN_STATE_(OFF|TURNING_.*)'; then echo SCREEN_OFF; " ++
+        "elif g \"${k}true\"; then echo LOCKED; " ++
+        "elif g \"${k}false\" && { ! g 'screenState=.*' || g 'screenState=SCREEN_STATE_ON'; }; then printf READY; fi";
+    var out: [16]u8 = undefined;
+    const len = transportExec(std.mem.sliceTo(&serial, 0), probe, &out, 3000);
+    return len == 5 and std.mem.eql(u8, out[0..5], "READY");
 }
 
 /// Fallback: spawn `adb devices` hidden and scan its output for a device row.
 fn adbSpawnDetect() bool {
     adbPathInit();
     var cmd: [600]u8 = undefined;
-    const q = "\"";
-    const n = q.len + adb_path.len + " devices".len;
-    if (n + 2 >= cmd.len) return false;
-    @memcpy(cmd[0..q.len], q);
-    @memcpy(cmd[q.len .. q.len + adb_path.len], adb_path);
-    @memcpy(cmd[q.len + adb_path.len .. n], " devices");
-    cmd[n] = '"';
-    cmd[n + 1] = 0;
+    const prefix = "\"";
+    const suffix = "\" devices";
+    const n = prefix.len + adb_path.len + suffix.len;
+    if (n >= cmd.len) return false;
+    @memcpy(cmd[0..prefix.len], prefix);
+    @memcpy(cmd[prefix.len .. prefix.len + adb_path.len], adb_path);
+    @memcpy(cmd[prefix.len + adb_path.len .. n], suffix);
+    cmd[n] = 0;
 
     var sa: w.SecurityAttr = .{
         .n_length = @sizeOf(w.SecurityAttr),
@@ -221,7 +235,7 @@ fn adbSpawnDetect() bool {
     var pi: w.ProcessInfo = undefined;
 
     var found = false;
-    if (w.CreateProcessA(null, cmd[0 .. n + 1 :0], null, null, 1, w.CREATE_NO_WINDOW, null, null, &si, &pi) != 0) {
+    if (w.CreateProcessA(null, cmd[0..n :0], null, null, 1, w.CREATE_NO_WINDOW, null, null, &si, &pi) != 0) {
         _ = w.CloseHandle(h_write);
         h_write = null;
         var out: [4096]u8 = undefined;

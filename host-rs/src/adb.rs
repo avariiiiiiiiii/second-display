@@ -217,11 +217,15 @@ impl AdbController {
 
     /// Awake + unlocked (USB mode is NOT required — the tablet often stays in "adb only").
     pub fn get_device_readiness(&self, serial: &str) -> DeviceReadiness {
-        let script = "w=$(dumpsys power 2>/dev/null | grep -m1 'mWakefulness=');\
-case \"$w\" in *Awake*) ;; *) echo \"SCREEN_OFF\"; exit 0;; esac;\
-l=$(cmd statusbar is-keyguard-locked 2>/dev/null);\
-if [ \"$l\" = \"true\" ]; then echo \"LOCKED\"; exit 0; fi;\
-echo \"READY\"";
+        // Window policy provides keyguard state on builds without the statusbar command.
+        let script = "w=$(dumpsys power 2>/dev/null|grep -m1 '^[[:space:]]*mWakefulness='); \
+                      case \"$w\" in *=Awake);;*=Asleep|*=Dozing|*=Dreaming) echo SCREEN_OFF;exit;;*) exit 0;;esac; \
+                      p=$(dumpsys window policy 2>/dev/null); \
+                      g(){ printf '%s\\n' \"$p\"|grep -Eq \"^[[:space:]]*$1$\"; }; \
+                      k='(showing|mIsShowing)='; \
+                      if g 'screenState=SCREEN_STATE_(OFF|TURNING_.*)'; then echo SCREEN_OFF; \
+                      elif g \"${k}true\"; then echo LOCKED; \
+                      elif g \"${k}false\" && { ! g 'screenState=.*' || g 'screenState=SCREEN_STATE_ON'; }; then printf READY; fi";
         if let Ok(out) = adblink::transport_exec(serial, &format!("shell:{script}"), SHELL_TIMEOUT_MS, 1024) {
             return DeviceReadiness::parse(&String::from_utf8_lossy(&out));
         }

@@ -238,19 +238,19 @@ fn captureFailCleanup() void {
 // --------------------------------------------------------------- watcher
 
 fn watcherMain() void {
-    var was_connected = adb.tabletPresent();
-    if (!was_connected) {
+    var was_ready = adb.tabletReady();
+    if (!was_ready) {
         // First adb round-trip can race the server waking up: recheck once
         // before deciding to flap the virtual display off.
         w.Sleep(700);
-        was_connected = adb.tabletPresent();
+        was_ready = adb.tabletReady();
     }
-    if (was_connected) {
-        w.logz("Startup: tablet connected. Ensuring VDD enabled...\n", .{});
+    if (was_ready) {
+        w.logz("Startup: tablet ready. Ensuring VDD enabled...\n", .{});
         vdd.enable();
         adb.setupReverse();
     } else {
-        w.logz("Startup: no tablet connected. Ensuring VDD disabled (passive mode)...\n", .{});
+        w.logz("Startup: waiting for an unlocked tablet. Ensuring VDD disabled...\n", .{});
         vdd.disable();
     }
     var missing_polls: i32 = 0;
@@ -261,8 +261,8 @@ fn watcherMain() void {
         w.Sleep(500);
         poll_cycle += 1;
 
-        const has_tablet = adb.tabletPresent();
-        if (!has_tablet) {
+        const ready = adb.tabletReady();
+        if (!ready) {
             missing_polls += 1;
             present_polls = 0;
         } else {
@@ -270,27 +270,27 @@ fn watcherMain() void {
             present_polls += 1;
         }
 
-        if (has_tablet) {
+        if (ready) {
             // Debounce the connect edge: USB re-enumeration flaps adb for a poll or two.
-            if (!was_connected and present_polls >= 2) {
-                w.logz("Tablet connection detected! Enabling Virtual Display Driver...\n", .{});
+            if (!was_ready and present_polls >= 2) {
+                w.logz("Tablet ready. Enabling Virtual Display Driver...\n", .{});
                 vdd.enable();
                 w.Sleep(1500);
                 adb.setupReverse();
                 adb.amStartClient();
-                was_connected = true;
-            } else if (was_connected and !client_alive.load(.acquire)) {
+                was_ready = true;
+            } else if (was_ready and !client_alive.load(.acquire)) {
                 if (@mod(poll_cycle, 6) == 0) {
                     adb.setupReverse();
                     adb.amStartClient();
                 }
             }
         } else {
-            if (was_connected and missing_polls >= 1) {
-                w.logz("Tablet disconnected! Disabling Virtual Display Driver...\n", .{});
+            if (was_ready and missing_polls >= 2) {
+                w.logz("Tablet no longer ready. Disabling Virtual Display Driver...\n", .{});
                 client_alive.store(false, .release);
                 vdd.disable();
-                was_connected = false;
+                was_ready = false;
             }
         }
     }
@@ -321,16 +321,16 @@ pub fn main() !void {
 
     _ = w.SetConsoleCtrlHandler(ctrlHandler, 1);
 
-    if (std.Thread.spawn(.{}, watcherMain, .{})) |t| {
-        t.detach();
-    } else |e| {
-        w.logz("Warning: watcher thread spawn failed: {s}\n", .{@errorName(e)});
-    }
-
     var wsa: w.WsaData = std.mem.zeroes(w.WsaData);
     if (w.WSAStartup(0x0202, &wsa) != 0) {
         w.logz("WSAStartup failed\n", .{});
         return;
+    }
+
+    if (std.Thread.spawn(.{}, watcherMain, .{})) |t| {
+        t.detach();
+    } else |e| {
+        w.logz("Warning: watcher thread spawn failed: {s}\n", .{@errorName(e)});
     }
 
     const listen_sock = w.socket(w.AF_INET, w.SOCK_STREAM, w.IPPROTO_TCP);

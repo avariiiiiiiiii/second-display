@@ -393,12 +393,16 @@ public sealed class AdbController
         // often stays in "adb only" mode and gating on MTP made the host wait forever (observed:
         // 55 minutes of "USB mode is not data transfer"). adb reverse works in any USB mode; if a
         // mode switch drops the tunnel, WaitForClient re-applies it.
+        // Window policy provides keyguard state on builds without the statusbar command.
         string script =
-            "w=$(dumpsys power 2>/dev/null | grep -m1 'mWakefulness=');" +
-            "case \"$w\" in *Awake*) ;; *) echo \"SCREEN_OFF\"; exit 0;; esac;" +
-            "l=$(cmd statusbar is-keyguard-locked 2>/dev/null);" +
-            "if [ \"$l\" = \"true\" ]; then echo \"LOCKED\"; exit 0; fi;" +
-            "echo \"READY\"";
+            "w=$(dumpsys power 2>/dev/null|grep -m1 '^[[:space:]]*mWakefulness='); " +
+            "case \"$w\" in *=Awake);;*=Asleep|*=Dozing|*=Dreaming) echo SCREEN_OFF;exit;;*) exit 0;;esac; " +
+            "p=$(dumpsys window policy 2>/dev/null); " +
+            "g(){ printf '%s\\n' \"$p\"|grep -Eq \"^[[:space:]]*$1$\"; }; " +
+            "k='(showing|mIsShowing)='; " +
+            "if g 'screenState=SCREEN_STATE_(OFF|TURNING_.*)'; then echo SCREEN_OFF; " +
+            "elif g \"${k}true\"; then echo LOCKED; " +
+            "elif g \"${k}false\" && { ! g 'screenState=.*' || g 'screenState=SCREEN_STATE_ON'; }; then printf READY; fi";
 
         try
         {

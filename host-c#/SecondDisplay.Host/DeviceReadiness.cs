@@ -3,7 +3,7 @@ using System;
 namespace SecondDisplay.Host;
 
 /// <summary>
-/// Status check indicating whether the tablet is unlocked, awake, and in "data transfer" (MTP/PTP) USB mode.
+/// Status check indicating whether the tablet is awake and unlocked.
 /// </summary>
 public readonly record struct DeviceReadiness(bool IsReady, string Reason)
 {
@@ -14,7 +14,7 @@ public readonly record struct DeviceReadiness(bool IsReady, string Reason)
 
         string trimmed = output.Trim();
         if (trimmed == "READY")
-            return new DeviceReadiness(true, "Ready (unlocked, MTP active)");
+            return new DeviceReadiness(true, "Ready (unlocked)");
 
         if (trimmed.StartsWith("USB_NOT_MTP", StringComparison.OrdinalIgnoreCase))
         {

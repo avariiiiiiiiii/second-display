@@ -528,12 +528,8 @@ U0 VddDisable()
     "Virtual Display Driver disabled successfully.\n";
 }
 
-Bool CheckTabletConnected()
+Bool AdbSpawnDetect()
 {
-    // Socket fast path first: one ~2ms round-trip, zero process spawns.
-    char serial[64];
-    if (AdbLinkFirstDevice(serial, 64, 1500)) return TRUE;
-    // Fallback: spawn adb.exe (covers server-down / socket-blocked cases).
     if (!g_adb_ready) AdbPathInit();
     char cmd[512];
     strcpy(cmd, "\"");
@@ -596,18 +592,39 @@ Bool CheckTabletConnected()
     return found;
 }
 
-// Background thread: continuously monitors tablet connection state,
-// turns VDD ON when tablet connects and OFF when tablet disconnects.
+Bool CheckTabletReady()
+{
+    char serial[64];
+    if (!AdbLinkFirstDevice(serial, 64, 1500)) {
+        // The subprocess can start the adb server. Require a readiness result after it does.
+        if (!AdbSpawnDetect() || !AdbLinkFirstDevice(serial, 64, 1500)) return FALSE;
+    }
+    char probe[] =
+        "shell:w=$(dumpsys power 2>/dev/null|grep -m1 '^[[:space:]]*mWakefulness='); "
+        "case \"$w\" in *=Awake);;*=Asleep|*=Dozing|*=Dreaming) echo SCREEN_OFF;exit;;*) exit 0;;esac; "
+        "p=$(dumpsys window policy 2>/dev/null); "
+        "g(){ printf '%s\\n' \"$p\"|grep -Eq \"^[[:space:]]*$1$\"; }; "
+        "k='(showing|mIsShowing)='; "
+        "if g 'screenState=SCREEN_STATE_(OFF|TURNING_.*)'; then echo SCREEN_OFF; "
+        "elif g \"${k}true\"; then echo LOCKED; "
+        "elif g \"${k}false\" && { ! g 'screenState=.*' || g 'screenState=SCREEN_STATE_ON'; }; then printf READY; fi"
+        ;
+    U8 out[16];
+    I64 len = AdbLinkTransportExec(serial, probe, out, sizeof(out), 3000);
+    return len == 5 && memcmp(out, "READY", 5) == 0;
+}
+
+// Keep VDD active only while the tablet is awake and unlocked.
 DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
 {
     (void)lpParam;
-    Bool was_connected = CheckTabletConnected();
-    if (was_connected) {
-        "Startup: tablet connected. Ensuring VDD enabled...\n";
+    Bool was_ready = CheckTabletReady();
+    if (was_ready) {
+        "Startup: tablet ready. Ensuring VDD enabled...\n";
         VddEnable();
         AdbSetup();
     } else {
-        "Startup: no tablet connected. Ensuring VDD disabled (passive mode)...\n";
+        "Startup: waiting for an unlocked tablet. Ensuring VDD disabled...\n";
         VddDisable();
     }
 
@@ -615,13 +632,11 @@ DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
     I64 missing_polls = 0;
     I64 present_polls = 0;
     while (TRUE) {
-        // Fast disconnect path: drop the virtual screen on the FIRST missed poll,
-        // then debounce the reconnect (USB re-enumeration flaps otherwise).
         Sleep(500);
         poll_cycle++;
 
-        Bool has_tablet = CheckTabletConnected();
-        if (!has_tablet) {
+        Bool ready = CheckTabletReady();
+        if (!ready) {
             missing_polls++;
             present_polls = 0;
         } else {
@@ -629,17 +644,17 @@ DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
             present_polls++;
         }
 
-        if (has_tablet) {
+        if (ready) {
             // Debounce the connect edge: USB re-enumeration drops adb for a poll or two
             // right after plugging in, so require two in a row before touching the VDD.
-            if (!was_connected && present_polls >= 2) {
-                "Tablet connection detected! Enabling Virtual Display Driver...\n";
+            if (!was_ready && present_polls >= 2) {
+                "Tablet ready. Enabling Virtual Display Driver...\n";
                 VddEnable();
                 Sleep(1500); // Wait for Windows display manager to enumerate new monitor
                 AdbSetup();
                 AdbAmStart();
-                was_connected = TRUE;
-            } else if (was_connected && !client_alive) {
+                was_ready = TRUE;
+            } else if (was_ready && !client_alive) {
                 // Tablet is connected, but client dropped: reassert reverse tunnel and wake client app
                 if (poll_cycle % 6 == 0) {
                     AdbSetup();
@@ -647,11 +662,11 @@ DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
                 }
             }
         } else {
-            if (was_connected && missing_polls >= 1) {
-                "Tablet disconnected! Disabling Virtual Display Driver...\n";
+            if (was_ready && missing_polls >= 2) {
+                "Tablet no longer ready. Disabling Virtual Display Driver...\n";
                 client_alive = FALSE;
                 VddDisable();
-                was_connected = FALSE;
+                was_ready = FALSE;
             }
         }
     }
@@ -805,13 +820,13 @@ U0 Host_Main()
     "=== SecondDisplay HolyC Host (Windows target) ===\n";
 
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
-    CreateThread(NULL, 0, TabletWatcherThread, NULL, 0, NULL);
-
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         "WSAStartup failed\n";
         return;
     }
+    HANDLE watcher = CreateThread(NULL, 0, TabletWatcherThread, NULL, 0, NULL);
+    if (watcher) CloseHandle(watcher);
 
     SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listen_sock == INVALID_SOCKET) {

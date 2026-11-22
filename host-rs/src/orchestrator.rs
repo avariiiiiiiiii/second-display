@@ -38,23 +38,22 @@ impl Orchestrator {
     }
 
     pub fn run(&self, ct: &AtomicBool) {
-        // Only touch the display topology when the virtual display is left over from an earlier run.
-        // Every disable/restore/enable cycle makes Windows reposition all windows, and doing that on
-        // each host start (which the memory watchdog triggers while its leak is being fixed)
-        // shuffles the user's desktop around for no reason.
-        if self.vdd_active() {
+        self.adb.start_server();
+        self.adb.restart_server("startup");
+        let mut last_reason = String::new();
+        let mut last_reason_time = Instant::now();
+
+        // Reuse a leftover virtual display only when the tablet can take over the session.
+        if self.vdd_active()
+            && self.find_first_qualifying(&mut last_reason, &mut last_reason_time).is_some()
+        {
             logline!("[orchestrator] Virtual display already up — reusing it as is");
         } else {
             let _ = self.vdd.disable();
             display_config::restore_extend();
         }
 
-        self.adb.start_server();
-        self.adb.restart_server("startup");
         logline!("[orchestrator] Passive — waiting for tablet...");
-
-        let mut last_reason = String::new();
-        let mut last_reason_time = Instant::now();
 
         while !ct.load(Ordering::SeqCst) {
             match self.poll_for_qualifying_device(ct, &mut last_reason, &mut last_reason_time) {
