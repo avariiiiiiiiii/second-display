@@ -41,3 +41,11 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) {
 
 $fileInfo = Get-Item $exe
 Write-Host ("SUCCESS: Built {0} ({1:N0} bytes)" -f $exe, $fileInfo.Length) -ForegroundColor Green
+
+# The tray icon: the host looks for seconddisplay.ico next to its executable.
+$icon = Join-Path $root 'assets\seconddisplay.ico'
+if (Test-Path $icon) {
+    Copy-Item $icon (Join-Path $outDir 'seconddisplay.ico') -Force
+} else {
+    Write-Warning "Tray icon not found: $icon - the host will use the default icon."
+}

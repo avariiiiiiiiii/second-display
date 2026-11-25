@@ -6,6 +6,7 @@ use crate::adb::AdbController;
 use crate::display_config::{self, SavedLayout};
 use crate::logline;
 use crate::options::Options;
+use crate::power::PowerState;
 use crate::streaming::StreamingSession;
 use crate::vdd::VddController;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,11 +22,44 @@ pub struct Orchestrator {
     opts: Options,
     adb: AdbController,
     vdd: VddController,
+    power: Arc<PowerState>,
+    /// Set while the user switched the host off from the tray: the orchestrator finishes the
+    /// current session, tears the virtual display down and then idles until switched back on.
+    suspended: AtomicBool,
+    /// Commands from the tray icon (on/off, quit). Polled in every loop, including the
+    /// streaming one - otherwise a switch-off would only be noticed after the session ended.
+    tray_rx: Option<std::sync::mpsc::Receiver<crate::tray::TrayCommand>>,
 }
 
 impl Orchestrator {
-    pub fn new(opts: Options, adb: AdbController, vdd: VddController) -> Self {
-        Self { opts, adb, vdd }
+    pub fn new(opts: Options, adb: AdbController, vdd: VddController, power: Arc<PowerState>) -> Self {
+        let suspended = AtomicBool::new(!power.is_enabled());
+        Self { opts, adb, vdd, power, suspended, tray_rx: None }
+    }
+
+    /// Give the orchestrator the tray command channel.
+    pub fn set_tray(&mut self, rx: std::sync::mpsc::Receiver<crate::tray::TrayCommand>) {
+        self.tray_rx = Some(rx);
+    }
+
+    /// Switch the host on or off. Turning it off ends the current session (the virtual display
+    /// goes away) but keeps the process alive; turning it on lets the orchestrator pick the
+    /// tablet up again.
+    pub fn set_enabled(&self, enabled: bool) {
+        if self.suspended.load(Ordering::SeqCst) == !enabled {
+            return;
+        }
+        self.suspended.store(!enabled, Ordering::SeqCst);
+        self.power.set_enabled(enabled);
+        logline!(
+            "[orchestrator] {} by the tray.",
+            if enabled { "Enabled" } else { "Disabled" }
+        );
+    }
+
+    /// True while the host is switched off from the tray.
+    fn is_suspended(&self) -> bool {
+        self.suspended.load(Ordering::SeqCst)
     }
 
     /// True when the desktop already shows a monitor belonging to the virtual display driver, i.e.
@@ -56,6 +90,16 @@ impl Orchestrator {
         logline!("[orchestrator] Passive — waiting for tablet...");
 
         while !ct.load(Ordering::SeqCst) {
+            // Pick up the tray commands (on/off, quit).
+            self.poll_tray(ct);
+
+            // The user switched the host off from the tray: stay alive, keep the virtual display
+            // down and wait to be switched back on.
+            if self.is_suspended() {
+                Self::sleep_respecting(ct, 200);
+                continue;
+            }
+
             match self.poll_for_qualifying_device(ct, &mut last_reason, &mut last_reason_time) {
                 Some(serial) => self.run_connecting_and_streaming(&serial, ct),
                 None => continue,
@@ -64,6 +108,24 @@ impl Orchestrator {
 
         let _ = self.vdd.disable();
         display_config::restore_extend();
+    }
+
+    /// Handle the pending tray commands (on/off, quit).
+    fn poll_tray(&self, ct: &AtomicBool) {
+        let Some(rx) = &self.tray_rx else { return };
+        while let Some(cmd) = crate::tray::try_recv(rx) {
+            match cmd {
+                crate::tray::TrayCommand::SetEnabled(enabled) => {
+                    self.set_enabled(enabled);
+                    crate::tray::set_enabled_state(enabled);
+                    crate::tray::refresh(enabled);
+                }
+                crate::tray::TrayCommand::Quit => {
+                    logline!("[orchestrator] Quit requested from the tray.");
+                    ct.store(true, Ordering::SeqCst);
+                }
+            }
+        }
     }
 
     fn sleep_respecting(ct: &AtomicBool, ms: u64) {
@@ -85,6 +147,16 @@ impl Orchestrator {
         let mut candidate: Option<String> = None;
         let mut stable = 0u32;
         while !ct.load(Ordering::SeqCst) {
+            // Bail out while the host is switched off so the outer loop can wait properly.
+            if self.is_suspended() {
+                return None;
+            }
+            // The tray can switch the host off while we wait here; pick its commands up so the
+            // state is applied without waiting for a tablet to appear.
+            self.poll_tray(ct);
+            if self.is_suspended() {
+                return None;
+            }
             let found = self.find_first_qualifying(last_reason, last_reason_time);
             if found.is_some() && found == candidate {
                 stable += 1;
@@ -256,6 +328,10 @@ impl Orchestrator {
         let mut consecutive_missing = 0u32;
 
         while !ct.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(15) {
+            self.poll_tray(ct);
+            if self.is_suspended() {
+                return false; // the user switched the host off mid-connect
+            }
             if session.has_clients() {
                 return true;
             }
@@ -298,6 +374,16 @@ impl Orchestrator {
         let mut no_client = 0u32;
 
         while !ct.load(Ordering::SeqCst) {
+            self.poll_tray(ct);
+
+            // The user switched the host off: end the session (the teardown below removes the
+            // virtual display) and let the main loop pick the tablet up again later.
+            if self.is_suspended() {
+                logline!("[orchestrator] Disabled by the tray - ending the session.");
+                self.adb.stop_client(serial);
+                return;
+            }
+
             let devices = self.adb.list_devices();
             if !devices.iter().any(|d| d == serial) {
                 if session.has_clients() {
@@ -339,7 +425,7 @@ impl Orchestrator {
                         self.adb.dump_crash_logs(serial, 25);
                     }
                     if no_client <= MAX_NO_CLIENT_POLLS {
-                        if readiness.ready || readiness.is_adb_transient() {
+                        if no_client % 3 == 1 && (readiness.ready || readiness.is_adb_transient()) {
                             logline!("[orchestrator] Relaunching client ({no_client}/{MAX_NO_CLIENT_POLLS})...");
                             let _ = self.adb.setup_reverse(serial);
                             self.adb.launch_client(serial);

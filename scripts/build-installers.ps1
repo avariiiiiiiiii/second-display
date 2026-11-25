@@ -1,9 +1,10 @@
 <#
-  Build Inno Setup installers for SecondDisplay Assembly and HolyC hosts.
+  Build Inno Setup installers for SecondDisplay hosts.
 
   Outputs:
     releases\SecondDisplay-Asm-Setup-<ver>*.exe
     releases\SecondDisplay-HolyC-Setup-<ver>*.exe
+    releases\SecondDisplay-Native-Rust-Setup-<ver>.exe
 
   Usage:
     powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
@@ -70,6 +71,11 @@ Write-Host "Platform-tools: $ptDir" -ForegroundColor Gray
 # Setup script helper
 $setupPs1 = Join-Path $root 'installer\seconddisplay-setup.ps1'
 if (-not (Test-Path $setupPs1)) { throw "Setup helper not found: $setupPs1" }
+
+# Tray icon: every host looks for seconddisplay.ico next to its executable
+$iconFile = Join-Path $root 'assets\seconddisplay.ico'
+if (-not (Test-Path $iconFile)) { throw "Tray icon not found: $iconFile" }
+Write-Host "Tray icon: $iconFile" -ForegroundColor Gray
 
 # ---------------------------------------------------------------- 2) Ensure Host Binaries
 $asmExe = Join-Path $root 'build\host-asm\SecondDisplay.Host.Asm.exe'
@@ -143,6 +149,15 @@ $allTargets = @(
         IsDirectory = $false
         HostName = 'SecondDisplay.Host.Rust.exe'
         StagingDir = (Join-Path $root 'build\staging-rust')
+    },
+    @{
+        Name = 'Native Rust'
+        Short = 'Native-Rust'
+        Iss = (Join-Path $root 'installer\SecondDisplay-Native-Rust.iss')
+        HostSource = (Join-Path $root 'host-native-rs\target\release\seconddisplay-host-native.exe')
+        IsDirectory = $false
+        HostName = 'SecondDisplay.Host.Native.exe'
+        StagingDir = (Join-Path $root 'build\staging-native-rust')
     }
 )
 
@@ -153,7 +168,7 @@ $targets = if ($Target) {
 }
 
 if (-not $targets -or $targets.Count -eq 0) {
-    throw "No matching targets found for '$Target'. Valid options: Asm, HolyC, CSharp, Rust"
+    throw "No matching targets found for '$Target'. Valid options: Asm, HolyC, CSharp, Rust, Native-Rust"
 }
 
 $produced = @()
@@ -172,6 +187,14 @@ foreach ($t in $targets) {
     } else {
         Copy-Item $t.HostSource (Join-Path $hostDir $t.HostName) -Force
         Copy-Item $t.HostSource (Join-Path $hostDir 'SecondDisplay.Host.exe') -Force
+    }
+
+    # The tray icon: every host looks for seconddisplay.ico next to its executable, so it
+    # has to travel with it. Without this file the hosts fall back to the system icon.
+    if (Test-Path $iconFile) {
+        Copy-Item $iconFile (Join-Path $hostDir 'seconddisplay.ico') -Force
+    } else {
+        Write-Warning "Tray icon not found: $iconFile - the hosts will use the default icon."
     }
 
     # Copy platform tools

@@ -18,7 +18,12 @@
 
 #include <string.h>
 
+#include "tray.HC"
+
 Bool client_alive = FALSE;
+
+// Whether the host may work (the tray switch).
+Bool g_host_enabled = TRUE;
 
 U0 PktWrite32(U8 *p, U32 v)
 {
@@ -618,13 +623,19 @@ Bool CheckTabletReady()
 DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
 {
     (void)lpParam;
-    Bool was_ready = CheckTabletReady();
-    if (was_ready) {
-        "Startup: tablet ready. Ensuring VDD enabled...\n";
-        VddEnable();
-        AdbSetup();
+    Bool was_ready = FALSE;
+    if (g_host_enabled) {
+        was_ready = CheckTabletReady();
+        if (was_ready) {
+            "Startup: tablet ready. Ensuring VDD enabled...\n";
+            VddEnable();
+            AdbSetup();
+        } else {
+            "Startup: waiting for an unlocked tablet. Ensuring VDD disabled...\n";
+            VddDisable();
+        }
     } else {
-        "Startup: waiting for an unlocked tablet. Ensuring VDD disabled...\n";
+        "Startup: host disabled by the user. Ensuring VDD disabled...\n";
         VddDisable();
     }
 
@@ -634,6 +645,32 @@ DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
     while (TRUE) {
         Sleep(500);
         poll_cycle++;
+
+        // Tray commands: on/off the host, or quit.
+        int cmd = TrayTakeCommand();
+        if (cmd == 1 || cmd == 2) {
+            g_host_enabled = (cmd == 1);
+            TraySetEnabled(g_host_enabled);
+            // Persist the choice, so it survives a restart of the host.
+            TraySaveState();
+            if (!g_host_enabled) {
+                "Tray: host disabled - stopping the stream and the virtual display.\n";
+                client_alive = FALSE;
+                VddDisable();
+                was_ready = FALSE;
+            } else {
+                "Tray: host enabled - waiting for the tablet.\n";
+                was_ready = FALSE;
+            }
+            continue;
+        }
+        if (cmd == 3) {
+            "Tray: quit requested.\n";
+            VddDisable();
+            ExitProcess(0);
+        }
+
+        if (!g_host_enabled) continue;
 
         Bool ready = CheckTabletReady();
         if (!ready) {
@@ -710,6 +747,7 @@ U0 ServeOnce(I64 listen_sock)
     if (!CaptureInit()) {
         "CaptureInit failed\n";
         client_alive = FALSE;
+        CaptureCleanup();
         closesocket(client);
         return;
     }
@@ -730,10 +768,11 @@ U0 ServeOnce(I64 listen_sock)
     }
 
     // High-resolution clock for PTS and Watchdog
-    LARGE_INTEGER qpcFreq, qpcStart, qpcNow, qpcLastFrameDrain;
+    LARGE_INTEGER qpcFreq, qpcStart, qpcNow, qpcLastFrameDrain, qpcLastFeed;
     QueryPerformanceFrequency(&qpcFreq);
     QueryPerformanceCounter(&qpcStart);
     qpcLastFrameDrain = qpcStart;
+    qpcLastFeed.QuadPart = 0;
 
     // Warmup 5 frames to let desktop compositor initialize
     for (I64 w = 0; w < 5; w++) {
@@ -741,7 +780,6 @@ U0 ServeOnce(I64 listen_sock)
         Sleep(16);
     }
 
-    I64 frame_idx = 0;
     static I64 last_watchdog_bytes = 0;
     last_watchdog_bytes = bytes_encoded;
     "Starting video streaming loop @%d fps...\n", STREAM_REFRESH;
@@ -755,15 +793,22 @@ U0 ServeOnce(I64 listen_sock)
 
         EncoderPollEvents((I64)client);
 
-        Bool got_frame = FALSE;
         if (enc_need_input) {
             // Capture screen via DXGI Desktop Duplication and convert BGRA to NV12.
             // CaptureScreen returns FALSE on duplicate/static frames: pace to ~60fps
             // instead of spin-feeding the same image (that was the CPU+commit blowup).
             if (CaptureFrame()) {
-                got_frame = TRUE;
                 if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 166666)) {
-                    frame_idx++;
+                    qpcLastFeed = qpcNow;
+                }
+            } else if (has_valid_frame) {
+                // Keepalive on static screen: feed current frame every 100ms (10 fps)
+                // so the HEVC encoder emits tiny P-frames, keeping decoder and watchdog alive.
+                I64 idle_us = ((qpcNow.QuadPart - qpcLastFeed.QuadPart) * 1000000) / qpcFreq.QuadPart;
+                if (idle_us >= 100000) {
+                    if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 166666)) {
+                        qpcLastFeed = qpcNow;
+                    }
                 }
             }
         }
@@ -773,14 +818,14 @@ U0 ServeOnce(I64 listen_sock)
             EncoderDrainOutput((I64)client);
         }
 
-        // Watchdog: detect pipeline/network stalls > 2500 ms
+        // Watchdog: detect pipeline/network stalls > 6000 ms
         if (bytes_encoded != last_watchdog_bytes) {
             last_watchdog_bytes = bytes_encoded;
             qpcLastFrameDrain = qpcNow;
-        } else if (frame_idx > 5) {
+        } else {
             I64 stall_us = ((qpcNow.QuadPart - qpcLastFrameDrain.QuadPart) * 1000000) / qpcFreq.QuadPart;
-            if (stall_us > 2500000) {
-                "Watchdog: streaming stall detected (>2.5s), resetting session to restore low latency...\n";
+            if (stall_us > 6000000) {
+                "Watchdog: no encoded video for >6s, resetting session to restore capture/stream...\n";
                 client_alive = FALSE;
                 break;
             }
@@ -808,6 +853,29 @@ U0 ServeOnce(I64 listen_sock)
     CaptureCleanup();
 }
 
+U0 HostInitLog()
+{
+    char appdata[MAX_PATH];
+    char log_dir[MAX_PATH + 32];
+    char log_path[MAX_PATH + 64];
+    DWORD path_len = GetEnvironmentVariableA("LOCALAPPDATA", appdata, MAX_PATH);
+    if (!path_len || path_len >= MAX_PATH) return;
+
+    snprintf(log_dir, sizeof(log_dir), "%s\\SecondDisplay", appdata);
+    CreateDirectoryA(log_dir, NULL);
+    snprintf(log_path, sizeof(log_path), "%s\\host-holyc.log", log_dir);
+    if (!freopen(log_path, "a", stdout)) return;
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    char exe_path[MAX_PATH];
+    SYSTEMTIME now;
+    GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+    GetLocalTime(&now);
+    fprintf(stdout, "[%04u-%02u-%02u %02u:%02u:%02u] === SecondDisplay HolyC Host PID %lu: %s ===\n",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+        GetCurrentProcessId(), exe_path);
+}
+
 U0 Host_Main()
 {
     HANDLE hSingleMutex = CreateMutexA(NULL, TRUE, "Global\\SecondDisplayHost");
@@ -817,6 +885,7 @@ U0 Host_Main()
         return;
     }
 
+    HostInitLog();
     "=== SecondDisplay HolyC Host (Windows target) ===\n";
 
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
@@ -827,6 +896,10 @@ U0 Host_Main()
     }
     HANDLE watcher = CreateThread(NULL, 0, TabletWatcherThread, NULL, 0, NULL);
     if (watcher) CloseHandle(watcher);
+
+    // Tray icon: switch the host on/off and quit it without killing the process.
+    HANDLE tray_thread = CreateThread(NULL, 0, TrayThreadProc, NULL, 0, NULL);
+    if (tray_thread) CloseHandle(tray_thread);
 
     SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listen_sock == INVALID_SOCKET) {

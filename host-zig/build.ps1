@@ -32,6 +32,14 @@ try {
 
     $size = (Get-Item $bin).Length
     Write-Host "OK: $bin ($size bytes)"
+
+    # The tray icon: the host looks for seconddisplay.ico next to its executable.
+    $icon = Join-Path (Split-Path -Parent $root) 'assets\seconddisplay.ico'
+    if (Test-Path $icon) {
+        Copy-Item $icon (Join-Path $out 'seconddisplay.ico') -Force
+    } else {
+        Write-Warning "Tray icon not found: $icon - the host will use the default icon."
+    }
 } finally {
     Pop-Location
 }

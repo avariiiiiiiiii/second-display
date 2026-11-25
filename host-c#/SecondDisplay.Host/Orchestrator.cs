@@ -22,9 +22,23 @@ public sealed class Orchestrator
     private readonly FpsOptions _opts;
     private readonly AdbController _adb;
     private readonly VddController _vdd;
+    private readonly PowerState _power;
 
     private string? _lastLoggedReason;
     private DateTime _lastLoggedReasonTime = DateTime.MinValue;
+
+    /// <summary>
+    /// Set while the user switched the host off from the tray. The orchestrator finishes the
+    /// current session, tears the virtual display down and then idles in this state until the
+    /// user switches it back on - the process stays alive the whole time.
+    /// </summary>
+    private volatile bool _suspended;
+
+    /// <summary>Raised when the orchestrator has finished tearing the session down.</summary>
+    public event Action? SuspendedChanged;
+
+    /// <summary>Serial of the tablet the current session belongs to (null when passive).</summary>
+    private volatile string? _currentSerial;
 
     private void LogReadinessState(string serial, string reason)
     {
@@ -46,11 +60,37 @@ public sealed class Orchestrator
         readiness.Reason.Contains("adb shell command failed", StringComparison.OrdinalIgnoreCase) ||
         readiness.Reason.Contains("Readiness check failed", StringComparison.OrdinalIgnoreCase);
 
-    public Orchestrator(FpsOptions opts, AdbController adb, VddController vdd)
+    public Orchestrator(FpsOptions opts, AdbController adb, VddController vdd, PowerState? power = null)
     {
         _opts = opts;
         _adb = adb;
         _vdd = vdd;
+        _power = power ?? new PowerState();
+        _suspended = !_power.IsEnabled;
+    }
+
+    /// <summary>The power switch the tray drives (shared with the tray icon).</summary>
+    public PowerState Power => _power;
+
+    /// <summary>Whether the host is currently allowed to work (the tray switch).</summary>
+    public bool IsSuspended => _suspended;
+
+    /// <summary>
+    /// Switch the host on or off. Turning it off tears the session down (stream stops, the
+    /// virtual display goes away) but keeps the process alive; turning it on lets the orchestrator
+    /// pick the tablet up again.
+    /// </summary>
+    public void SetEnabled(bool enabled)
+    {
+        if (_suspended == !enabled)
+            return;
+
+        _suspended = !enabled;
+        _power.SetEnabled(enabled);
+        Console.WriteLine(enabled
+            ? "[orchestrator] Enabled by the tray - resuming."
+            : "[orchestrator] Disabled by the tray - tearing down.");
+        SuspendedChanged?.Invoke();
     }
 
     public void Run(CancellationToken ct)
@@ -70,6 +110,14 @@ public sealed class Orchestrator
 
             while (!ct.IsCancellationRequested)
             {
+                // The user switched the host off from the tray: stay alive, keep the virtual
+                // display down and wait to be switched back on.
+                if (_suspended)
+                {
+                    SleepRespectingCt(500, ct);
+                    continue;
+                }
+
                 string? serial = PollForQualifyingDevice(ct);
                 if (serial == null)
                 {
@@ -90,6 +138,22 @@ public sealed class Orchestrator
     }
 
     /// <summary>
+    /// Cuts the current session down because the user switched the host off: the client app on the
+    /// tablet is stopped (so the tablet returns to its home screen instead of freezing on the
+    /// last frame) and the virtual display is removed from the desktop.
+    /// </summary>
+    private void SuspendNow()
+    {
+        if (string.IsNullOrEmpty(_currentSerial))
+            return;
+        string serial = _currentSerial;
+        _currentSerial = null;
+        Console.WriteLine($"[orchestrator] Suspending the session with {serial}.");
+        try { _adb.StopClient(serial); }
+        catch (Exception ex) { Console.WriteLine($"[orchestrator] StopClient failed: {ex.Message}"); }
+    }
+
+    /// <summary>
     /// Polls adb until a device carrying our app has been continuously present+responsive for
     /// StableConnectPolls polls (so the USB mode has settled), or ct is cancelled. Any interruption
     /// (device drops, goes unauthorized, or a different serial appears) resets the stability counter —
@@ -102,6 +166,9 @@ public sealed class Orchestrator
 
         while (!ct.IsCancellationRequested)
         {
+            // The user switched the host off from the tray: let the outer loop wait properly.
+            if (_suspended) return null;
+
             string? found = FindFirstQualifying(ct);
 
             if (found != null && found == candidate)
@@ -168,7 +235,11 @@ public sealed class Orchestrator
 
         try
         {
+            // The host may have been switched off while the poll was running.
+            if (_suspended) return;
+
             Console.WriteLine($"[orchestrator] Connecting — device {serial} has our app.");
+            _currentSerial = serial;
 
             var before = ScreenCapture.GetMonitors();
             DisplayConfig.SaveCurrent(); // snapshot layout so we can restore it exactly after teardown
@@ -284,6 +355,7 @@ public sealed class Orchestrator
 
         while (!ct.IsCancellationRequested && sw.ElapsedMilliseconds < totalWaitMs)
         {
+            if (_suspended) return false; // the user switched the host off mid-connect
             if (session.HasClients) return true;
             if (sessionTask.IsCompleted)
             {
@@ -343,6 +415,14 @@ public sealed class Orchestrator
         while (true)
         {
             if (ct.IsCancellationRequested) return;
+
+            // The user switched the host off: end the session (the finally block tears the
+            // virtual display down) and let the main loop pick the tablet up again later.
+            if (_suspended)
+            {
+                Console.WriteLine("[orchestrator] Disabled by the tray - ending the session.");
+                return;
+            }
 
             if (sessionTask.IsCompleted)
             {
@@ -419,7 +499,7 @@ public sealed class Orchestrator
 
                     if (noClientCount <= MaxNoClientPolls)
                     {
-                        if (readiness.IsReady || IsAdbTransientFailure(readiness))
+                        if (noClientCount % 3 == 1 && (readiness.IsReady || IsAdbTransientFailure(readiness)))
                         {
                             Console.WriteLine($"[orchestrator] Relaunching client ({noClientCount}/{MaxNoClientPolls})...");
                             try { _adb.SetupReverse(serial); }
@@ -446,6 +526,7 @@ public sealed class Orchestrator
     private void Teardown(string serial, StreamingSession? session, CancellationTokenSource? sessionCts, Task? sessionTask, bool vddEnabled)
     {
         Console.WriteLine("[orchestrator] Tearing down...");
+        _currentSerial = null;
 
         // Back to Passive: adb auto-restart is allowed again (no live tunnel to protect).
         _adb.AutoRestartEnabled = true;

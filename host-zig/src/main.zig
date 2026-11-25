@@ -5,6 +5,11 @@ const enc = @import("encoder.zig");
 const inp = @import("input.zig");
 const adb = @import("adblink.zig");
 const vdd = @import("vdd.zig");
+const tray = @import("tray.zig");
+const power = @import("power.zig");
+
+/// Whether the host may work (the tray switch).
+var host_enabled: bool = true;
 
 pub const PORT: u16 = 27315;
 const PKT_HELLO: u8 = 0x01;
@@ -169,6 +174,7 @@ fn serveOnce(listen_sock: w.Socket) void {
     var last_ping = w.qpcNow();
     var last_bytes: i64 = enc.bytes_encoded;
     var frame_idx: i64 = 0;
+    var last_feed: i64 = 0;
 
     w.logz("Starting video streaming loop @{d} fps...\n", .{cap.STREAM_REFRESH});
 
@@ -190,6 +196,17 @@ fn serveOnce(listen_sock: w.Socket) void {
             if (cap.captureScreen()) {
                 if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 166_666)) {
                     frame_idx += 1;
+                    last_feed = now;
+                }
+            } else if (cap.has_valid_frame) {
+                // Keepalive on static screen: feed current frame every 100ms (10 fps)
+                // so the HEVC encoder emits tiny P-frames, keeping decoder and watchdog alive.
+                const idle_us = @divTrunc((now - last_feed) * 1_000_000, w.qpcFreq());
+                if (idle_us >= 100_000) {
+                    if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 166_666)) {
+                        frame_idx += 1;
+                        last_feed = now;
+                    }
                 }
             }
         }
@@ -208,8 +225,8 @@ fn serveOnce(listen_sock: w.Socket) void {
                 _ = sendPacket(client, PKT_PING, &[_]u8{});
                 last_ping = now;
             }
-            if (stall_us > 2_500_000) {
-                w.logz("Watchdog: streaming stall detected (>2.5s), resetting session...\n", .{});
+            if (stall_us > 6_000_000) {
+                w.logz("Watchdog: streaming stall detected (>6s), resetting session...\n", .{});
                 client_alive.store(false, .release);
                 break;
             }
@@ -261,6 +278,35 @@ fn watcherMain() void {
         w.Sleep(500);
         poll_cycle += 1;
 
+        // Tray commands: on/off the host, or quit.
+        if (tray.takeCommand()) |cmd| {
+            switch (cmd) {
+                .set_enabled => |enabled| {
+                    host_enabled = enabled;
+                    tray.setEnabled(enabled);
+                    // Persist the choice, so it survives a restart of the host.
+                    power.setEnabled(enabled);
+                    // The tooltip has to follow the state, otherwise the icon keeps
+                    // advertising the old one.
+                    tray.refresh(enabled);
+                    if (!enabled) {
+                        w.logz("Tray: host disabled - stopping the stream and the virtual display.\n", .{});
+                        client_alive.store(false, .release);
+                        vdd.disable();
+                    } else {
+                        w.logz("Tray: host enabled - waiting for the tablet.\n", .{});
+                    }
+                },
+                .quit => {
+                    w.logz("Tray: quit requested.\n", .{});
+                    vdd.disable();
+                    std.process.exit(0);
+                },
+            }
+        }
+
+        if (!host_enabled) continue;
+
         const ready = adb.tabletReady();
         if (!ready) {
             missing_polls += 1;
@@ -305,6 +351,11 @@ fn ctrlHandler(ctrl_type: u32) callconv(.C) w.BOOL {
     return 0;
 }
 
+/// The tray icon runs its own message loop on this thread.
+fn trayMain() void {
+    tray.start();
+}
+
 pub fn main() !void {
     w.qpcInit();
     // DXGI and MF both expect an initialized COM apartment on the calling thread.
@@ -331,6 +382,18 @@ pub fn main() !void {
         t.detach();
     } else |e| {
         w.logz("Warning: watcher thread spawn failed: {s}\n", .{@errorName(e)});
+    }
+
+    // Tray icon: switch the host on/off and quit it without killing the process.
+    // The persisted state is the source of truth, so a host started by the scheduled task
+    // behaves exactly like the one the user switched off in the tray.
+    host_enabled = power.load();
+    power.setEnabled(host_enabled);
+    tray.setEnabled(host_enabled);
+    if (std.Thread.spawn(.{}, trayMain, .{})) |t| {
+        t.detach();
+    } else |e| {
+        w.logz("Warning: tray thread spawn failed: {s}\n", .{@errorName(e)});
     }
 
     const listen_sock = w.socket(w.AF_INET, w.SOCK_STREAM, w.IPPROTO_TCP);

@@ -19,10 +19,12 @@ mod input;
 mod log;
 mod options;
 mod orchestrator;
+mod power;
 mod protocol;
 mod server;
 mod single_instance;
 mod streaming;
+mod tray;
 mod vdd;
 
 use options::{get_arg, has_flag, Options};
@@ -104,7 +106,22 @@ fn main() {
         || get_arg(&args, "--region").is_some();
     if !is_manual {
         let vdd = vdd::VddController::new();
-        orchestrator::Orchestrator::new(opts, adb, vdd).run(&AtomicBool::new(false));
+        let power = std::sync::Arc::new(power::PowerState::load());
+        let mut orch = orchestrator::Orchestrator::new(opts, adb, vdd, power.clone());
+        // Tray icon: switch the host on/off and quit it without killing the process.
+        match tray::start() {
+            Ok((_tx, rx)) => {
+                tray::set_enabled_state(power.is_enabled());
+                logline!(
+                    "[tray] Tray icon ready (host is {}).",
+                    if power.is_enabled() { "enabled" } else { "disabled" }
+                );
+                orch.set_tray(rx);
+            }
+            Err(e) => logline!("[tray] Cannot start the tray icon: {e}"),
+        }
+        let ct = AtomicBool::new(false);
+        orch.run(&ct);
         return;
     }
 

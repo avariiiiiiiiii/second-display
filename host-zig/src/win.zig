@@ -30,6 +30,7 @@ pub fn hrIs(hr: HRESULT, code: u32) bool {
 
 pub extern "kernel32" fn Sleep(ms: DWORD) void;
 pub extern "kernel32" fn GetModuleFileNameA(h: ?*anyopaque, buf: [*]u8, size: DWORD) DWORD;
+pub extern "kernel32" fn GetModuleHandleA(name: ?[*:0]const u8) ?*anyopaque;
 pub extern "kernel32" fn GetFileAttributesA(path: [*:0]const u8) DWORD;
 pub extern "kernel32" fn CreateProcessA(
     app: ?[*:0]const u8,
@@ -170,6 +171,116 @@ pub extern "user32" fn ChangeDisplaySettingsExA(dev: ?[*:0]const u8, mode: ?*any
 pub extern "user32" fn MapVirtualKeyW(code: u32, map_type: u32) u32;
 pub extern "user32" fn SetDisplayConfig(count: u32, paths: ?*anyopaque, modes: u32, mode_info: ?*anyopaque, flags: u64) HRESULT;
 
+// ---- tray icon ----
+pub extern "user32" fn RegisterClassExW(wc: *const WndClassExW) u16;
+pub extern "user32" fn CreateWindowExW(
+    ex_style: DWORD,
+    class_name: ?[*:0]const u16,
+    window_name: ?[*:0]const u16,
+    style: DWORD,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    parent: ?*anyopaque,
+    menu: ?*anyopaque,
+    instance: ?*anyopaque,
+    param: ?*anyopaque,
+) ?*anyopaque;
+pub extern "user32" fn DefWindowProcW(hwnd: ?*anyopaque, msg: u32, wparam: usize, lparam: isize) isize;
+pub extern "user32" fn DestroyWindow(hwnd: ?*anyopaque) BOOL;
+pub extern "user32" fn GetMessageW(msg: *Message, hwnd: ?*anyopaque, filter_min: u32, filter_max: u32) BOOL;
+pub extern "user32" fn TranslateMessage(msg: *const Message) BOOL;
+pub extern "user32" fn DispatchMessageW(msg: *const Message) isize;
+pub extern "user32" fn PostQuitMessage(code: i32) void;
+pub extern "user32" fn LoadImageW(
+    inst: ?*anyopaque,
+    name: ?[*:0]const u16,
+    image_type: u32,
+    cx: i32,
+    cy: i32,
+    load: u32,
+) ?*anyopaque;
+pub extern "user32" fn DestroyIcon(icon: ?*anyopaque) BOOL;
+pub extern "user32" fn SetForegroundWindow(hwnd: ?*anyopaque) BOOL;
+pub extern "user32" fn CreatePopupMenu() ?*anyopaque;
+pub extern "user32" fn AppendMenuW(menu: ?*anyopaque, flags: u32, id: usize, item: ?[*:0]const u16) BOOL;
+pub extern "user32" fn TrackPopupMenuEx(
+    menu: ?*anyopaque,
+    flags: u32,
+    x: i32,
+    y: i32,
+    hwnd: ?*anyopaque,
+    params: ?*anyopaque,
+) u32;
+pub extern "user32" fn DestroyMenu(menu: ?*anyopaque) BOOL;
+
+pub const WndClassExW = extern struct {
+    cbSize: DWORD,
+    style: DWORD,
+    lpfnWndProc: ?*const fn (*anyopaque, u32, usize, isize) callconv(.C) isize,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: ?*anyopaque,
+    hIcon: ?*anyopaque,
+    hCursor: ?*anyopaque,
+    hbrBackground: ?*anyopaque,
+    lpszMenuName: ?[*:0]const u16,
+    lpszClassName: ?[*:0]const u16,
+    hIconSm: ?*anyopaque,
+};
+
+pub const NotifyIconDataW = extern struct {
+    cbSize: DWORD,
+    hWnd: ?*anyopaque,
+    uID: u32,
+    uFlags: u32,
+    uCallbackMessage: u32,
+    hIcon: ?*anyopaque,
+    szTip: [128]u16,
+    dwState: u32,
+    dwStateMask: u32,
+    szInfo: [256]u16,
+    uVersion: u32,
+    szInfoTitle: [64]u16,
+    dwInfoFlags: u32,
+    guidItem: [16]u8,
+    hBalloonIcon: ?*anyopaque,
+};
+
+pub const Message = extern struct {
+    hwnd: ?*anyopaque,
+    message: u32,
+    wParam: usize,
+    lParam: isize,
+    time: u32,
+    pt: Point,
+};
+
+pub const NIM_ADD: u32 = 0;
+pub const NIM_MODIFY: u32 = 1;
+pub const NIM_DELETE: u32 = 2;
+pub const NIM_SETVERSION: u32 = 4;
+pub const NIF_MESSAGE: u32 = 0x00000001;
+pub const NIF_ICON: u32 = 0x00000002;
+pub const NIF_TIP: u32 = 0x00000004;
+pub const NOTIFYICON_VERSION_4: u32 = 4;
+pub const WM_TRAY_CALLBACK: u32 = 0x8000 + 1;
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const MF_STRING: u32 = 0;
+pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MF_CHECKED: u32 = 0x0008;
+pub const TPM_RIGHTBUTTON: u32 = 0x0002;
+pub const TPM_RETURNCMD: u32 = 0x0100;
+pub const TPM_NONOTIFY: u32 = 0x0080;
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_LOADFROMFILE: u32 = 0x0010;
+pub const LR_DEFAULTSIZE: u32 = 0x0040;
+
 pub const INPUT_MOUSE: DWORD = 0;
 pub const INPUT_KEYBOARD: DWORD = 1;
 pub const MOUSEEVENTF_MOVE: DWORD = 0x0001;
@@ -192,6 +303,10 @@ pub const SM_XVIRTUALSCREEN: i32 = 76;
 pub const SM_YVIRTUALSCREEN: i32 = 77;
 pub const SM_CXVIRTUALSCREEN: i32 = 78;
 pub const SM_CYVIRTUALSCREEN: i32 = 79;
+
+// ------------------------------------------------------------------ shell32
+
+pub extern "shell32" fn Shell_NotifyIconW(message: u32, data: *const NotifyIconDataW) BOOL;
 
 // ------------------------------------------------------------------- gdi32
 
@@ -266,7 +381,7 @@ pub const AF_INET: i32 = 2;
 pub const SOCK_STREAM: i32 = 1;
 pub const IPPROTO_TCP: i32 = 6;
 pub const SOL_SOCKET: i32 = 0xFFFF;
-pub const SO_REUSEADDR: i32 = 2;
+pub const SO_REUSEADDR: i32 = 4;
 pub const SO_SNDBUF: i32 = 0x1001;
 pub const SO_RCVTIMEO: i32 = 0x1006;
 pub const SO_SNDTIMEO: i32 = 0x1005;

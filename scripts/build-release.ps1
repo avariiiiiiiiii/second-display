@@ -50,6 +50,10 @@ Write-Host "[1/4] building Rust host (cargo build --release)..." -ForegroundColo
 & cargo build --release --manifest-path (Join-Path $root 'host-rs\Cargo.toml')
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 Copy-Item (Join-Path $root 'host-rs\target\release\seconddisplay-host.exe') (Join-Path $staging 'host\SecondDisplay.Host.exe') -Force
+# The tray icon: the host looks for seconddisplay.ico next to its executable.
+$iconFile = Join-Path $root 'assets\seconddisplay.ico'
+if (-not (Test-Path $iconFile)) { throw "Tray icon not found: $iconFile" }
+Copy-Item $iconFile (Join-Path $staging 'host\seconddisplay.ico') -Force
 
 # ---------------------------------------------------------------- 2) android apk
 Write-Host "[2/4] building android client APK..." -ForegroundColor Cyan

@@ -75,7 +75,17 @@ if (!isManual)
     var adb = new AdbController(GetArg(args, "--adb"));
     var vdd = new VddController();
     Console.WriteLine($"SecondDisplay Host — AUTO mode. adb={adb.AdbPath}");
-    new Orchestrator(autoOpts, adb, vdd).Run(autoCts.Token);
+
+    var orchestrator = new Orchestrator(autoOpts, adb, vdd);
+    var power = new PowerState();
+    orchestrator.SetEnabled(power.IsEnabled);
+
+    // Tray icon: switch the host on/off and quit it without killing the process.
+    using var tray = new TrayIcon(power, enabled => orchestrator.SetEnabled(enabled), () => autoCts.Cancel());
+    tray.Start();
+    Console.WriteLine($"[tray] Tray icon ready (host is {(power.IsEnabled ? "enabled" : "disabled")}).");
+
+    orchestrator.Run(autoCts.Token);
     return;
 }
 
