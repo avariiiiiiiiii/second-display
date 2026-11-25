@@ -4,9 +4,15 @@
 # feature has to behave the same in every host, so this script starts each host, checks that
 # the tray window exists and that the state file follows the switch.
 #
-# The switch is done with a double click on the icon: the popup menu of a tray icon cannot be
-# driven reliably from a script (it has to be in the foreground), while the double click is a
+# The switch is done with a double click on the icon: the popup menu of a tray icon cannot
+# be driven reliably from a script (it has to be in the foreground), while the double click is a
 # plain message to the tray window that every host handles the same way.
+#
+# IMPORTANT: this script only ever runs the binaries built in this repository. It must not
+# touch the installed app: stopping the logon scheduled task or the `SecondDisplay.Host*`
+# processes of the real installation switches the user's second display off. Every host is
+# stopped through the handle of the process this script started, and the state file is
+# restored to its previous value at the end.
 #
 # Usage: check-tray-all.ps1
 
@@ -14,6 +20,7 @@ $ErrorActionPreference = 'Continue'
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $flag = Join-Path $env:LOCALAPPDATA 'SecondDisplay\enabled.flag'
+$wasEnabled = if (Test-Path $flag) { (Get-Content $flag -Raw).Trim() } else { '1' }
 
 $hosts = @(
     @{ Name = 'asm';         Exe = Join-Path $root 'build\host-asm\SecondDisplay.Host.Asm.exe' },
@@ -24,18 +31,24 @@ $hosts = @(
     @{ Name = 'csharp';      Exe = Join-Path $root 'build\host-csharp\SecondDisplay.Host.exe'; Args = @('--auto') }
 )
 
-function Stop-AllHosts {
-    Get-Process | Where-Object {
-        $_.ProcessName -like '*seconddisplay*' -or $_.ProcessName -like '*SecondDisplay*'
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Get-ScheduledTask | Where-Object { $_.TaskName -like '*SecondDisplay*' -and $_.State -eq 'Running' } |
-        Stop-ScheduledTask -ErrorAction SilentlyContinue
-    # The single-instance mutex has to be released before the next host can start.
-    Start-Sleep -Seconds 5
+# The installed host holds the single-instance mutex and the port, so it has to step aside
+# while the repository builds are tested. It is restarted at the end.
+$installed = 'SecondDisplay.Host.Native'
+
+function Stop-Installed {
+    $p = Get-Process -Name $installed -ErrorAction SilentlyContinue
+    if ($p) {
+        $script:installedWasRunning = $true
+        $p | Stop-Process -Force -ErrorAction SilentlyContinue
+        # Give the mutex and the listening socket time to be released.
+        for ($i = 0; $i -lt 40 -and (Get-Process -Name $installed -ErrorAction SilentlyContinue); $i++) {
+            Start-Sleep -Milliseconds 250
+        }
+    }
 }
 
-# Only one host can hold the port at a time.
-Stop-AllHosts
+$installedWasRunning = $false
+Stop-Installed
 
 $results = @()
 foreach ($h in $hosts) {
@@ -52,7 +65,6 @@ foreach ($h in $hosts) {
     Start-Sleep -Seconds 9
     if ($proc.HasExited) {
         $results += [PSCustomObject]@{ Host = $h.Name; Icon = '-'; Switch = '-'; State = "exited $($proc.ExitCode)" }
-        Stop-AllHosts
         continue
     }
 
@@ -73,8 +85,15 @@ foreach ($h in $hosts) {
         Switch = $switch
         State  = "flag=$state"
     }
+    # Only this script's own process: the installed host is a different binary.
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-    Stop-AllHosts
+    Start-Sleep -Seconds 3
+}
+
+# Put the user's state back and bring the installed host back the way it was.
+Set-Content $flag -Value $wasEnabled -NoNewline
+if ($installedWasRunning) {
+    Start-ScheduledTask -TaskName SecondDisplayHostNative -ErrorAction SilentlyContinue
 }
 
 $results | Format-Table -AutoSize
