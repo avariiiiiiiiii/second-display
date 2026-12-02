@@ -34,9 +34,6 @@ public sealed class Orchestrator
     /// </summary>
     private volatile bool _suspended;
 
-    /// <summary>Raised when the orchestrator has finished tearing the session down.</summary>
-    public event Action? SuspendedChanged;
-
     /// <summary>Serial of the tablet the current session belongs to (null when passive).</summary>
     private volatile string? _currentSerial;
 
@@ -90,7 +87,8 @@ public sealed class Orchestrator
         Console.WriteLine(enabled
             ? "[orchestrator] Enabled by the tray - resuming."
             : "[orchestrator] Disabled by the tray - tearing down.");
-        SuspendedChanged?.Invoke();
+        if (!enabled)
+            SuspendNow();
     }
 
     public void Run(CancellationToken ct)

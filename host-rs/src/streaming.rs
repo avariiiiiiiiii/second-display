@@ -113,7 +113,9 @@ impl StreamingSession {
         let mut nv12 = vec![0u8; (enc_w * enc_h * 3 / 2) as usize];
         let mut encoder: Option<HevcEncoder> = None;
         let mut converter: Option<GpuColorConverter> = None;
-        let mut last_output = Instant::now();
+        let awaiting_output = Arc::new(AtomicBool::new(false));
+        let mut last_submit = Instant::now();
+        let mut warmup_frames: u32 = 0;
         let mut captured = 0u64;
         let mut last_stat = Instant::now();
         let mut last_client_count = 0usize;
@@ -146,11 +148,13 @@ impl StreamingSession {
                 }
             }
 
-            // Watchdog: recreate a faulted or wedged encoder (hard stalls never self-recover).
+            // Watchdog: recreate a faulted or wedged encoder (only when frames were actually submitted).
             if let Some(enc) = &encoder {
-                if enc.faulted() || last_output.elapsed() > Duration::from_millis(6000) {
+                let stalled = awaiting_output.load(Ordering::Relaxed)
+                    && last_submit.elapsed() > Duration::from_millis(6000);
+                if enc.faulted() || stalled {
                     let faulted = enc.faulted();
-                    let idle = last_output.elapsed().as_millis();
+                    let idle = last_submit.elapsed().as_millis();
                     logline!("Encoder unhealthy (faulted={faulted}, idle={idle}ms) — releasing");
                     encoder = None;
                     converter = None;
@@ -184,14 +188,18 @@ impl StreamingSession {
                 let bytes_c = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let sent2 = Arc::clone(&sent_c);
                 let bytes2 = Arc::clone(&bytes_c);
+                let await2 = Arc::clone(&awaiting_output);
                 let cb = Arc::new(move |data: &[u8], pts: i64, key: bool| {
+                    await2.store(false, Ordering::Relaxed);
                     sent2.fetch_add(1, Ordering::Relaxed);
                     bytes2.fetch_add(data.len() as u64, Ordering::Relaxed);
                     server.broadcast_frame(pts, key, data);
                 });
                 match HevcEncoder::new(enc_w, enc_h, target_fps, 12_000_000, d3d, cb) {
                     Ok(e) => {
-                        last_output = Instant::now();
+                        awaiting_output.store(false, Ordering::Relaxed);
+                        last_submit = Instant::now();
+                        warmup_frames = 3;
                         encoder = Some(e);
                     }
                     Err(e) => {
@@ -208,13 +216,23 @@ impl StreamingSession {
                 .map(|d| d.as_micros() as i64)
                 .unwrap_or(0);
             if gpu {
-                if let Some(tex) = dxgi.update_gpu(12) {
+                // Submit on every tick, exactly like the C# reference (`UpdateGpu` returns the
+                // texture and the loop submits it unconditionally). DXGI only signals "changed"
+                // when the desktop pixels move, so gating the submit on it starves the encoder
+                // with the virtual display sitting still: the tablet decoder sees no output for
+                // 5s, declares a stall and reconnects in a loop. On a timeout the capture hands
+                // back the last frame, which is still a valid picture to re-send.
+                let (tex_opt, _changed) = dxgi.update_gpu_checked(12);
+                if let Some(tex) = tex_opt {
                     if let Some(conv) = converter.as_mut() {
                         match conv.convert(&tex) {
                             Ok(nv) => {
                                 if let Some(enc) = &encoder {
+                                    if !awaiting_output.swap(true, Ordering::Relaxed) {
+                                        last_submit = Instant::now();
+                                    }
                                     enc.submit_texture(nv, ts);
-                                    last_output = Instant::now();
+                                    warmup_frames = warmup_frames.saturating_sub(1);
                                     captured += 1;
                                 }
                             }
@@ -222,12 +240,21 @@ impl StreamingSession {
                         }
                     }
                 }
-            } else if dxgi.update(12) && dxgi.ready() {
-                bgra_to_nv12(dxgi.frame(), dxgi.stride as usize, &mut nv12, enc_w as usize, enc_h as usize);
-                if let Some(enc) = &encoder {
-                    enc.submit_frame(nv12.clone(), ts);
-                    last_output = Instant::now();
-                    captured += 1;
+            } else {
+                // Same as the GPU path: feed the encoder on every tick. The reference host keeps
+                // sending the last captured frame while Desktop Duplication reports no change,
+                // because a starved encoder stalls the tablet's decoder within seconds.
+                let (_ready, _changed) = dxgi.update_checked(12);
+                if dxgi.ready() {
+                    bgra_to_nv12(dxgi.frame(), dxgi.stride as usize, &mut nv12, enc_w as usize, enc_h as usize);
+                    if let Some(enc) = &encoder {
+                        if !awaiting_output.swap(true, Ordering::Relaxed) {
+                            last_submit = Instant::now();
+                        }
+                        enc.submit_frame(nv12.clone(), ts);
+                        warmup_frames = warmup_frames.saturating_sub(1);
+                        captured += 1;
+                    }
                 }
             }
 

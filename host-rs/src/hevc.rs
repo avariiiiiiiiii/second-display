@@ -16,10 +16,11 @@ use windows::core::{GUID, HRESULT, Interface};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator,
-    IMFMediaType, IMFSample, IMFTransform, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFStartup, MFTEnumEx,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    IMFMediaType, IMFSample, IMFShutdown, IMFTransform, MFCreateDXGIDeviceManager,
+    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFStartup,
+    MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_REGISTER_TYPE_INFO, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEDIATYPE_Video,
     MFVideoFormat_HEVC, MFVideoFormat_NV12, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
@@ -39,11 +40,13 @@ const IID_ID3D11TEXTURE2D: GUID = GUID::from_u128(0x6f15aaf2_d208_4e89_9ab4_4895
 /// How long `dispose` waits for the event thread before detaching it.
 const TEARDOWN_WAIT: Duration = Duration::from_millis(1500);
 
-/// Start the Media Foundation platform for this encoder and tear it down again in `dispose`.
+/// Start the Media Foundation platform once per process.
 ///
-/// This is NOT what fixes the memory growth (that was our own leaked reference to the MFT's output
-/// sample - see `drain_output`), so it is deliberately left out: a `MFShutdown` on every recreate
-/// blocks while other MF work is in flight, which once wedged the streaming thread for good.
+/// The memory growth was caused by our own leaked reference to the MFT's output sample (fixed in
+/// `drain_output`), not by platform teardown. A process-wide `MFShutdown()` is deliberately NOT
+/// called on every encoder recreate: it blocks while other MF work is in flight and once wedged
+/// the streaming thread for good. The event loop tears down the MFT itself via
+/// `IMFShutdown::Shutdown()` at the end of the stream.
 fn mf_startup() -> Result<(), String> {
     MF_INIT
         .get_or_init(|| unsafe { MFStartup(0x0002_0070, 0).map_err(|e| e.to_string()) })
@@ -356,6 +359,12 @@ fn event_loop(
     }
     unsafe {
         let _ = transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        let _ = transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        let _ = transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        let _ = transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+        if let Ok(shutdown) = transform.cast::<IMFShutdown>() {
+            let _ = shutdown.Shutdown();
+        }
     }
 }
 

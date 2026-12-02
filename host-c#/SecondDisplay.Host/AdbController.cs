@@ -385,6 +385,29 @@ public sealed class AdbController
     }
 
     /// <summary>
+    /// Stops the client app on the tablet. Used when the user switches the host off from the
+    /// tray: the tablet must go back to its normal home screen instead of freezing on the last
+    /// frame the host sent.
+    /// </summary>
+    public void StopClient(string serial)
+    {
+        try
+        {
+            AdbLink.TransportExec(serial, $"shell:am force-stop {_package}", DefaultAdbTimeoutMs);
+            return;
+        }
+        catch { /* fall through to adb.exe */ }
+        try
+        {
+            RunAdb("-s", serial, "shell", "am", "force-stop", _package);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[adb] StopClient failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Checks whether the tablet is awake and unlocked. Runs a single lightweight shell command.
     /// </summary>
     public DeviceReadiness GetDeviceReadiness(string serial)

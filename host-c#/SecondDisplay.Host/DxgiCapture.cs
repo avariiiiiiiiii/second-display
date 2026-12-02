@@ -158,7 +158,7 @@ public sealed class DxgiCapture : IDisposable
         }
         res.CheckError();
 
-        bool desktopChanged = info.LastPresentTime != 0;
+        bool desktopChanged = info.LastPresentTime != 0 && info.AccumulatedFrames > 0;
         if (desktopChanged)
         {
             using (resource)
@@ -242,7 +242,7 @@ public sealed class DxgiCapture : IDisposable
         }
         res.CheckError();
 
-        if (info.LastPresentTime != 0)
+        if (info.LastPresentTime != 0 && info.AccumulatedFrames > 0)
         {
             using (resource)
             using (var tex = resource!.QueryInterface<ID3D11Texture2D>())

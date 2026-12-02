@@ -182,6 +182,10 @@ impl DxgiCapture {
     /// GPU-path update: keep the desktop (BGRA) in a Default-usage texture and return it.
     /// The cursor is not composited (the client draws it as an overlay).
     pub fn update_gpu(&mut self, timeout_ms: u32) -> Option<ID3D11Texture2D> {
+        self.update_gpu_checked(timeout_ms).0
+    }
+
+    pub fn update_gpu_checked(&mut self, timeout_ms: u32) -> (Option<ID3D11Texture2D>, bool) {
         unsafe {
             if self.desktop_tex.is_none() {
                 let desc = D3D11_TEXTURE2D_DESC {
@@ -200,17 +204,17 @@ impl DxgiCapture {
                 };
                 match create_texture(&self.device, &desc) {
                     Ok(t) => self.desktop_tex = Some(t),
-                    Err(_) => return None,
+                    Err(_) => return (None, false),
                 }
             }
 
             if self.dup.is_none() {
                 if now_ms() < self.dup_lost_tick {
-                    return self.desktop_tex.clone();
+                    return (self.desktop_tex.clone(), false);
                 }
                 self.reinit_duplication();
                 if self.dup.is_none() {
-                    return self.desktop_tex.clone();
+                    return (self.desktop_tex.clone(), false);
                 }
             }
             let dup = self.dup.as_ref().unwrap().clone();
@@ -219,20 +223,22 @@ impl DxgiCapture {
             let wait = if self.ready { timeout_ms } else { timeout_ms.max(500) };
             match dup.AcquireNextFrame(wait, &mut info, &mut resource) {
                 Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return self.desktop_tex.clone(),
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return (self.desktop_tex.clone(), false),
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_ACCESS_DENIED => {
                     self.reinit_duplication();
-                    return self.desktop_tex.clone();
+                    return (self.desktop_tex.clone(), false);
                 }
-                Err(_) => return self.desktop_tex.clone(),
+                Err(_) => return (self.desktop_tex.clone(), false),
             }
 
-            if info.LastPresentTime != 0 {
+            let mut changed = false;
+            if info.LastPresentTime != 0 && info.AccumulatedFrames > 0 {
                 if let Some(res) = &resource {
                     if let (Ok(tex), Some(dst)) =
                         (res.cast::<ID3D11Texture2D>(), self.desktop_tex.as_ref())
                     {
                         self.context.CopyResource(dst, &tex);
+                        changed = true;
                     }
                 }
             }
@@ -246,7 +252,7 @@ impl DxgiCapture {
             }
             let _ = dup.ReleaseFrame();
             self.ready = true;
-            self.desktop_tex.clone()
+            (self.desktop_tex.clone(), changed)
         }
     }
 
@@ -271,14 +277,18 @@ impl DxgiCapture {
 
     /// Poll for a frame. Returns true when `frame()` holds a usable BGRA image.
     pub fn update(&mut self, timeout_ms: u32) -> bool {
+        self.update_checked(timeout_ms).0
+    }
+
+    pub fn update_checked(&mut self, timeout_ms: u32) -> (bool, bool) {
         unsafe {
             if self.dup.is_none() {
                 if now_ms() < self.dup_lost_tick {
-                    return self.ready;
+                    return (self.ready, false);
                 }
                 self.reinit_duplication();
                 if self.dup.is_none() {
-                    return self.ready;
+                    return (self.ready, false);
                 }
             }
             let dup = self.dup.as_ref().unwrap().clone();
@@ -286,15 +296,16 @@ impl DxgiCapture {
             let mut resource: Option<IDXGIResource> = None;
             match dup.AcquireNextFrame(timeout_ms, &mut info, &mut resource) {
                 Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return self.ready,
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return (self.ready, false),
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_ACCESS_DENIED => {
                     self.reinit_duplication();
-                    return self.ready;
+                    return (self.ready, false);
                 }
-                Err(_) => return self.ready,
+                Err(_) => return (self.ready, false),
             }
 
-            if info.LastPresentTime != 0 {
+            let mut changed = false;
+            if info.LastPresentTime != 0 && info.AccumulatedFrames > 0 {
                 if let Some(res) = &resource {
                     if let Ok(tex) = res.cast::<ID3D11Texture2D>() {
                         self.context.CopyResource(&self.staging, &tex);
@@ -315,6 +326,7 @@ impl DxgiCapture {
                                 );
                             }
                             self.context.Unmap(&self.staging, 0);
+                            changed = true;
                         }
                     }
                 }
@@ -331,7 +343,7 @@ impl DxgiCapture {
 
             let _ = dup.ReleaseFrame();
             self.ready = true;
-            true
+            (true, changed)
         }
     }
 

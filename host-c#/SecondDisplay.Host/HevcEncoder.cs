@@ -373,6 +373,10 @@ public sealed class HevcEncoder : IDisposable
         _inputQueue.CompleteAdding();
         _texQueue.CompleteAdding();
         try { _transform?.ProcessMessage(TMessageType.MessageNotifyEndOfStream, UIntPtr.Zero); } catch { }
+        try { _transform?.ProcessMessage(TMessageType.MessageNotifyEndStreaming, UIntPtr.Zero); } catch { }
+        try { _transform?.ProcessMessage(TMessageType.MessageCommandFlush, UIntPtr.Zero); } catch { }
+        try { _transform?.ProcessMessage(TMessageType.MessageSetD3DManager, UIntPtr.Zero); } catch { }
+        try { _transform?.QueryInterfaceOrNull<IMFShutdown>()?.Shutdown(); } catch { }
         _eventThread?.Join(500);
         _eventGen?.Dispose();
         _transform?.Dispose();
