@@ -652,4 +652,12 @@ input-буферы MediaCodec, цикл кормит кодек нескольк
 старые `Protocol.kt`/`StreamClient.kt` удалены. Раньше всё это было только в рабочей копии: из чистого
 клона собрался бы старый Kotlin-клиент с тем же лагом, хотя crate `client-rs` уже был в git.
 
+**Чистый клон теперь собирается целиком.** В `git` добавлены и правки `host-native-rs` (безусловная
+подача кадров, структуры трея в `win.rs`, `stop_client`, инсталлятор Native-Rust). Проверено в
+отдельном worktree: `cargo build --release` хоста и `cargo build --release --target
+aarch64-linux-android` + Gradle `:app:assembleDebug` клиента проходят, APK содержит
+`lib/arm64-v8a/libseconddisplay_client.so`. Раньше чистый клон не компилировал хост: `tray.rs`
+ссылался на символы, которых не было в закоммиченном `win.rs`. Остальные порты (C#, host-rs, Zig,
+HolyC, driver-rs) остаются незакоммиченными — это не боевой путь.
+
 
