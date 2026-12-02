@@ -1476,6 +1476,109 @@ pub const SM_CXVIRTUALSCREEN: i32 = 78;
 pub const SM_CYVIRTUALSCREEN: i32 = 79;
 pub const HIGH_PRIORITY_CLASS: u32 = 0x00000080;
 
+// ------------------------------------------------------------- tray icon
+
+/// NOTIFYICONDATAW - the shell's notification-area icon structure.
+/// Layout verified with the compiler (tools/print_tray_layouts.cpp): the field order and sizes
+/// come from shellapi.h, x64 offsets are cbSize=0, hWnd=8, uID=16, uFlags=20, uCallbackMessage=24,
+/// hIcon=32, szTip=40 (128 WCHAR), dwState=296, dwStateMask=300, szInfo=304 (256 WCHAR),
+/// uVersion=816, szInfoTitle=820 (64 WCHAR), dwInfoFlags=948, guidItem=952, hBalloonIcon=968.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct NOTIFYICONDATAW {
+    pub cbSize: u32,
+    pub hWnd: HWND,
+    pub uID: u32,
+    pub uFlags: u32,
+    pub uCallbackMessage: u32,
+    pub hIcon: HANDLE,
+    pub szTip: [u16; 128],
+    pub dwState: u32,
+    pub dwStateMask: u32,
+    pub szInfo: [u16; 256],
+    pub uTimeout: u32,
+    pub szInfoTitle: [u16; 64],
+    pub dwInfoFlags: u32,
+    pub guidItem: GUID,
+    pub hBalloonIcon: HANDLE,
+}
+
+impl Default for NOTIFYICONDATAW {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+/// WNDCLASSEXW - the window class of the hidden message window.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct WNDCLASSEXW {
+    pub cbSize: u32,
+    pub style: u32,
+    pub lpfnWndProc: WNDPROC,
+    pub cbClsExtra: i32,
+    pub cbWndExtra: i32,
+    pub hInstance: HANDLE,
+    pub hIcon: HANDLE,
+    pub hCursor: HANDLE,
+    pub hbrBackground: HANDLE,
+    pub lpszMenuName: *const u16,
+    pub lpszClassName: *const u16,
+    pub hIconSm: HANDLE,
+}
+
+impl Default for WNDCLASSEXW {
+    fn default() -> Self {
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+pub type WNDPROC = Option<
+    unsafe extern "system" fn(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize,
+>;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct MSG {
+    pub hwnd: HWND,
+    pub message: u32,
+    pub wParam: usize,
+    pub lParam: isize,
+    pub time: u32,
+    pub pt: POINT,
+}
+
+pub const NIM_ADD: u32 = 0x00000000;
+pub const NIM_MODIFY: u32 = 0x00000001;
+pub const NIM_DELETE: u32 = 0x00000002;
+pub const NIM_SETVERSION: u32 = 0x00000004;
+
+pub const NIF_MESSAGE: u32 = 0x00000001;
+pub const NIF_ICON: u32 = 0x00000002;
+pub const NIF_TIP: u32 = 0x00000004;
+
+pub const NOTIFYICON_VERSION_4: u32 = 4;
+
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+
+pub const MF_STRING: u32 = 0x0000;
+pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MF_CHECKED: u32 = 0x0008;
+
+pub const TPM_RIGHTBUTTON: u32 = 0x0002;
+pub const TPM_RETURNCMD: u32 = 0x0100;
+pub const TPM_NONOTIFY: u32 = 0x0080;
+
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_LOADFROMFILE: u32 = 0x0010;
+pub const LR_DEFAULTSIZE: u32 = 0x0040;
+
+pub const IDI_APPLICATION: *const u16 = 32512 as *const u16;
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct MOUSEINPUT {
@@ -1539,6 +1642,7 @@ unsafe extern "system" {
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn SetPriorityClass(hProcess: HANDLE, dwPriorityClass: DWORD) -> BOOL;
     pub fn GetLocalTime(lpSystemTime: *mut SYSTEMTIME);
+    pub fn GetModuleHandleW(lpModuleName: *const u16) -> HANDLE;
     pub fn PeekNamedPipe(
         hNamedPipe: HANDLE,
         lpBuffer: *mut c_void,
@@ -1597,6 +1701,56 @@ unsafe extern "system" {
     ) -> *mut c_void;
     pub fn SetThreadDesktop(hDesktop: *mut c_void) -> BOOL;
     pub fn CloseDesktop(hDesktop: *mut c_void) -> BOOL;
+
+    // ---- tray icon ----
+    pub fn RegisterClassExW(lpwcx: *const WNDCLASSEXW) -> u16;
+    pub fn CreateWindowExW(
+        dwExStyle: DWORD,
+        lpClassName: *const u16,
+        lpWindowName: *const u16,
+        dwStyle: DWORD,
+        x: i32,
+        y: i32,
+        nWidth: i32,
+        nHeight: i32,
+        hWndParent: HWND,
+        hMenu: HANDLE,
+        hInstance: HANDLE,
+        lpParam: *mut c_void,
+    ) -> HWND;
+    pub fn DefWindowProcW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize;
+    pub fn DestroyWindow(hwnd: HWND) -> BOOL;
+    pub fn GetMessageW(lpMsg: *mut MSG, hwnd: HWND, wmsgFilterMin: u32, wmsgFilterMax: u32) -> BOOL;
+    pub fn TranslateMessage(lpMsg: *const MSG) -> BOOL;
+    pub fn DispatchMessageW(lpMsg: *const MSG) -> isize;
+    pub fn PostQuitMessage(nExitCode: i32);
+    pub fn LoadImageW(
+        hinst: HANDLE,
+        name: *const u16,
+        type_: u32,
+        cx: i32,
+        cy: i32,
+        fuLoad: u32,
+    ) -> HANDLE;
+    pub fn DestroyIcon(hIcon: HANDLE) -> BOOL;
+    pub fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
+    pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
+    pub fn CreatePopupMenu() -> HANDLE;
+    pub fn AppendMenuW(hMenu: HANDLE, uFlags: u32, uIDNewItem: usize, lpNewItem: *const u16) -> BOOL;
+    pub fn TrackPopupMenuEx(
+        hmenu: HANDLE,
+        uFlags: u32,
+        x: i32,
+        y: i32,
+        hwnd: HWND,
+        lptpm: *const c_void,
+    ) -> u32;
+    pub fn DestroyMenu(hMenu: HANDLE) -> BOOL;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    pub fn Shell_NotifyIconW(dwMessage: u32, lpData: *const NOTIFYICONDATAW) -> BOOL;
 }
 
 pub const DESKTOP_READOBJECTS: u32 = 0x0001;

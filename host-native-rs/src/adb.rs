@@ -219,6 +219,20 @@ impl AdbController {
         }
     }
 
+    /// Stops the client app on the tablet. Used when the user switches the host off from the
+    /// tray: the tablet must go back to its normal home screen instead of freezing on the last
+    /// frame the host sent.
+    pub fn stop_client(&self, serial: &str) {
+        let local = format!("shell:am force-stop {}", self.package);
+        if adblink::transport_exec(serial, &local, DEFAULT_TIMEOUT_MS, 256).is_ok() {
+            return;
+        }
+        let r = self.run_adb(&["-s", serial, "shell", "am", "force-stop", &self.package]);
+        if r.code != 0 {
+            logline!("[adb] StopClient warning: exit code {}", r.code);
+        }
+    }
+
     /// Require an awake, unlocked tablet before starting or keeping the virtual display.
     pub fn get_device_readiness(&self, serial: &str) -> DeviceReadiness {
         // Read the window policy because OEM builds may omit the statusbar keyguard command.

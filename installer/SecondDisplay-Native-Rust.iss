@@ -1,0 +1,96 @@
+; SecondDisplay Native Rust installer (Inno Setup 6).
+; Installs the dependency-free Rust host and switches logon startup from HolyC.
+
+#define MyAppName "SecondDisplay (Native Rust)"
+#define MyAppPublisher "SecondDisplay"
+#define HostExeName "SecondDisplay.Host.Native.exe"
+#define TaskName "SecondDisplayHostNative"
+#define LegacyTaskName "SecondDisplayHostHolyC"
+#define LegacyExeName "SecondDisplay.Host.HolyC.exe"
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.1"
+#endif
+
+#ifndef SourceDir
+  #define SourceDir "..\build\staging-native-rust"
+#endif
+
+[Setup]
+AppId={{C795AD7C-5179-46E1-9C71-9A9F36DD184C}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=..\releases
+OutputBaseFilename=SecondDisplay-Native-Rust-Setup-{#MyAppVersion}
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
+CloseApplications=no
+ShowLanguageDialog=yes
+
+[Languages]
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+ru.UninstallProgram=Удалить {#MyAppName}
+en.UninstallProgram=Uninstall {#MyAppName}
+
+[Tasks]
+Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительно:"; Flags: unchecked
+
+[Files]
+Source: "{#SourceDir}\host\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\platform-tools\*"; DestDir: "{app}\platform-tools"; Flags: ignoreversion
+Source: "{#SourceDir}\android\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\seconddisplay-setup.ps1"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#HostExeName}"; WorkingDir: "{app}"
+Name: "{group}\{cm:UninstallProgram}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#HostExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[UninstallRun]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -ExeName ""{#HostExeName}"" -TaskName ""{#TaskName}"" -UnregisterTask"; Flags: runhidden waituntilterminated; RunOnceId: "UnregNativeTask"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\platform-tools"
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Params: String;
+  ResultCode: Integer;
+begin
+  if CurStep = ssInstall then
+  begin
+    // Stop the active host before installing the new executable.
+    Exec('powershell.exe', '-NoProfile -Command "Stop-Process -Name ''SecondDisplay.Host*'' -Force -ErrorAction SilentlyContinue"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+
+  if CurStep = ssPostInstall then
+  begin
+    // Remove the old HolyC logon task first, so the next logon starts Native Rust only.
+    Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\seconddisplay-setup.ps1') +
+              '" -AppDir "' + ExpandConstant('{app}') + '" -ExeName "{#LegacyExeName}" -TaskName "{#LegacyTaskName}" -UnregisterTask';
+    if not Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    begin
+      MsgBox('Не удалось отключить автозапуск предыдущего хоста. Проверьте задачу SecondDisplayHostHolyC.', mbError, MB_OK);
+      exit;
+    end;
+
+    // Always register Native Rust at logon; this installer intentionally does not launch it now.
+    Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\seconddisplay-setup.ps1') +
+              '" -AppDir "' + ExpandConstant('{app}') + '" -ExeName "{#HostExeName}" -TaskName "{#TaskName}" -RegisterTask';
+    if (not Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+      MsgBox('Native Rust установлен, но не удалось зарегистрировать автозапуск. Запустите установщик от имени администратора повторно.', mbError, MB_OK);
+  end;
+end;

@@ -221,29 +221,36 @@ impl StreamingSession {
                 .map(|d| d.as_micros() as i64)
                 .unwrap_or(0);
             if gpu {
-                let (tex_opt, changed) = dxgi.update_gpu_checked(12);
-                if changed || warmup_frames > 0 {
-                    if let Some(tex) = tex_opt {
-                        if let Some(conv) = converter.as_mut() {
-                            match conv.convert(&tex) {
-                                Ok(nv) => {
-                                    if let Some(enc) = &encoder {
-                                        if !awaiting_output.swap(true, Ordering::Relaxed) {
-                                            last_submit = Instant::now();
-                                        }
-                                        enc.submit_texture(nv, ts);
-                                        warmup_frames = warmup_frames.saturating_sub(1);
-                                        captured += 1;
+                // Submit on every tick, exactly like the C# reference (`UpdateGpu` returns the
+                // texture and the loop submits it unconditionally). DXGI only signals "changed"
+                // when the desktop pixels move, so gating the submit on it starves the encoder
+                // with the virtual display sitting still: the tablet decoder sees no output for
+                // 5s, declares a stall and reconnects in a loop. On a timeout the capture hands
+                // back the last frame, which is still a valid picture to re-send.
+                let (tex_opt, _changed) = dxgi.update_gpu_checked(12);
+                if let Some(tex) = tex_opt {
+                    if let Some(conv) = converter.as_mut() {
+                        match conv.convert(&tex) {
+                            Ok(nv) => {
+                                if let Some(enc) = &encoder {
+                                    if !awaiting_output.swap(true, Ordering::Relaxed) {
+                                        last_submit = Instant::now();
                                     }
+                                    enc.submit_texture(nv, ts);
+                                    warmup_frames = warmup_frames.saturating_sub(1);
+                                    captured += 1;
                                 }
-                                Err(e) => logline!("VPP convert failed: {e}"),
                             }
+                            Err(e) => logline!("VPP convert failed: {e}"),
                         }
                     }
                 }
             } else {
-                let (ready, changed) = dxgi.update_checked(12);
-                if ready && (changed || warmup_frames > 0) {
+                // Same as the GPU path: feed the encoder on every tick. The reference host keeps
+                // sending the last captured frame while Desktop Duplication reports no change,
+                // because a starved encoder stalls the tablet's decoder within seconds.
+                let (_ready, _changed) = dxgi.update_checked(12);
+                if dxgi.ready() {
                     bgra_to_nv12(dxgi.frame(), dxgi.stride as usize, &mut nv12, enc_w as usize, enc_h as usize);
                     if let Some(enc) = &encoder {
                         if !awaiting_output.swap(true, Ordering::Relaxed) {
