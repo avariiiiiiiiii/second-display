@@ -194,16 +194,17 @@ fn serveOnce(listen_sock: w.Socket) void {
 
         if (enc.enc_need_input) {
             if (cap.captureScreen()) {
-                if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 166_666)) {
+                if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 333_333)) {
                     frame_idx += 1;
                     last_feed = now;
                 }
             } else if (cap.has_valid_frame) {
-                // Keepalive on static screen: feed current frame every 100ms (10 fps)
-                // so the HEVC encoder emits tiny P-frames, keeping decoder and watchdog alive.
+                // Static desktop: re-send the last frame at the session's 30 fps rate, exactly
+                // like the C#/Rust reference hosts. A slower keepalive starves the encoder and
+                // makes the tablet reconnect every ~5 s.
                 const idle_us = @divTrunc((now - last_feed) * 1_000_000, w.qpcFreq());
-                if (idle_us >= 100_000) {
-                    if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 166_666)) {
+                if (idle_us >= 33_333) {
+                    if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 333_333)) {
                         frame_idx += 1;
                         last_feed = now;
                     }
@@ -219,13 +220,15 @@ fn serveOnce(listen_sock: w.Socket) void {
         if (enc.bytes_encoded != last_bytes) {
             last_bytes = enc.bytes_encoded;
             qpc_last_progress = now;
-        } else if (frame_idx > 5) {
+        } else {
             const stall_us = @divTrunc((now - qpc_last_progress) * 1_000_000, w.qpcFreq());
-            if (stall_us > 1_000_000 and @divTrunc((now - last_ping) * 1_000_000, w.qpcFreq()) > 1_000_000) {
+            // Heartbeat every 2 s while there is no video, like the reference hosts:
+            // the client then survives an encoder stall/recreate without reconnecting.
+            if (@divTrunc((now - last_ping) * 1_000_000, w.qpcFreq()) > 2_000_000) {
                 _ = sendPacket(client, PKT_PING, &[_]u8{});
                 last_ping = now;
             }
-            if (stall_us > 6_000_000) {
+            if (frame_idx > 5 and stall_us > 6_000_000) {
                 w.logz("Watchdog: streaming stall detected (>6s), resetting session...\n", .{});
                 client_alive.store(false, .release);
                 break;
@@ -292,6 +295,7 @@ fn watcherMain() void {
                     if (!enabled) {
                         w.logz("Tray: host disabled - stopping the stream and the virtual display.\n", .{});
                         client_alive.store(false, .release);
+                        adb.stopClient();
                         vdd.disable();
                     } else {
                         w.logz("Tray: host enabled - waiting for the tablet.\n", .{});

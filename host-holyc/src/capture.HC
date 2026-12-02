@@ -6,7 +6,7 @@
 
 #define STREAM_W        1920
 #define STREAM_H        1280
-#define STREAM_REFRESH  60
+#define STREAM_REFRESH  30
 #define FRAME_NV12      3686400         // STREAM_W * STREAM_H * 3 / 2
 
 I32 g_cap_w = STREAM_W;
@@ -20,6 +20,9 @@ ID3D11DeviceContext    *pD3DContext  = NULL;
 IDXGIOutputDuplication *pDuplication = NULL;
 ID3D11Texture2D        *pStagingTex  = NULL;
 IDXGIOutput1           *pDxgiOutput1 = NULL;
+
+I64 g_dup_retry_at_ms = 0;
+I64 g_dup_retry_delay_ms = 250;
 
 I32 originX = 1920;
 I32 originY = 0;
@@ -89,6 +92,8 @@ Bool CaptureInit()
         MemSet(frame_nv12 + STREAM_W * STREAM_H, 128, STREAM_W * STREAM_H / 2);
     }
     has_valid_frame = FALSE;
+    g_dup_retry_at_ms = 0;
+    g_dup_retry_delay_ms = 250;
 
     IDXGIFactory1 *pFactory = NULL;
     HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&pFactory);
@@ -265,12 +270,55 @@ U0 CaptureCleanup()
         frame_nv12 = NULL;
     }
     has_valid_frame = FALSE;
+    g_dup_retry_at_ms = 0;
+    g_dup_retry_delay_ms = 250;
+}
+
+Bool CaptureRetryDuplication()
+{
+    I64 now_ms = (I64)GetTickCount64();
+    if (now_ms < g_dup_retry_at_ms) return FALSE;
+    if (!pDxgiOutput1 || !pD3DDevice) return FALSE;
+
+    HRESULT hr = pDxgiOutput1->DuplicateOutput((IUnknown*)pD3DDevice, &pDuplication);
+    if (FAILED(hr) || !pDuplication) {
+        if (pDuplication) {
+            pDuplication->Release();
+            pDuplication = NULL;
+        }
+        "DXGI DuplicateOutput retry failed (hr=0x%08X, next in %lld ms)\n", hr, g_dup_retry_delay_ms;
+        g_dup_retry_at_ms = now_ms + g_dup_retry_delay_ms;
+        g_dup_retry_delay_ms *= 2;
+        if (g_dup_retry_delay_ms > 5000) g_dup_retry_delay_ms = 5000;
+        return FALSE;
+    }
+
+    g_dup_retry_at_ms = 0;
+    g_dup_retry_delay_ms = 250;
+    has_valid_frame = FALSE;
+    "DXGI Desktop Duplication restored; waiting for a fresh frame\n";
+    return TRUE;
+}
+
+U0 CaptureDropDuplication(HRESULT reason)
+{
+    if (pDuplication) {
+        pDuplication->Release();
+        pDuplication = NULL;
+    }
+    has_valid_frame = FALSE;
+    g_dup_retry_at_ms = 0;
+    "DXGI capture invalidated (hr=0x%08X); retrying duplication\n", reason;
 }
 
 // Grab one frame via DXGI Desktop Duplication and convert to NV12
 Bool CaptureScreen()
 {
-    if (!pDuplication || !pD3DContext || !pStagingTex) return FALSE;
+    if (!pD3DContext || !pStagingTex) return FALSE;
+    if (!pDuplication) {
+        CaptureRetryDuplication();
+        return FALSE;
+    }
 
     DXGI_OUTDUPL_FRAME_INFO frameInfo;
     IDXGIResource *pDesktopResource = NULL;
@@ -284,16 +332,22 @@ Bool CaptureScreen()
     }
 
     if (hr == DXGI_ERROR_ACCESS_LOST) {
-        // Reinitialize duplication on access loss (e.g. resolution change, mode switch)
-        pDuplication->Release();
-        pDuplication = NULL;
-        if (pDxgiOutput1 && pD3DDevice) {
-            pDxgiOutput1->DuplicateOutput((IUnknown*)pD3DDevice, &pDuplication);
-        }
+        // Never keep feeding the old cached frame after DXGI has invalidated capture.
+        CaptureDropDuplication(hr);
+        CaptureRetryDuplication();
         return FALSE;
     }
 
-    if (FAILED(hr) || !pDesktopResource) {
+    if (FAILED(hr)) {
+        CaptureDropDuplication(hr);
+        CaptureRetryDuplication();
+        return FALSE;
+    }
+
+    if (!pDesktopResource) {
+        pDuplication->ReleaseFrame();
+        CaptureDropDuplication(E_POINTER);
+        CaptureRetryDuplication();
         return FALSE;
     }
 
@@ -301,8 +355,9 @@ Bool CaptureScreen()
         ID3D11Texture2D *pFrameTex = NULL;
         hr = pDesktopResource->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&pFrameTex);
         if (SUCCEEDED(hr) && pFrameTex) {
-            // Skip duplicate presents: feeding the same composited frame again only
-            // burns CPU in convert + queues junk in the encoder.
+            // Only reject a frame with no Present timestamp. AccumulatedFrames == 0
+            // on a static virtual display is normal: the caller re-feeds the last
+            // valid frame each tick, so the decoder never starves and reconnects.
             if (frameInfo.LastPresentTime.QuadPart == 0) {
                 pFrameTex->Release();
                 pDesktopResource->Release();
@@ -323,13 +378,17 @@ Bool CaptureScreen()
                 has_valid_frame = TRUE;
                 return TRUE;
             }
-            return TRUE;
+            CaptureDropDuplication(hr);
+            CaptureRetryDuplication();
+            return FALSE;
         }
     }
 
     pDesktopResource->Release();
     pDuplication->ReleaseFrame();
-    return TRUE;
+    CaptureDropDuplication(E_NOINTERFACE);
+    CaptureRetryDuplication();
+    return FALSE;
 }
 
 Bool CaptureFrame()

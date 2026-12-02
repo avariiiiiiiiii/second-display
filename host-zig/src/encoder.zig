@@ -34,7 +34,9 @@ const MFSTARTUP_NOSOCKET: u32 = 0x1;
 const MFT_ENUM_FLAG_HARDWARE: u32 = 0x00000004;
 const MFT_ENUM_FLAG_SORTANDFILTER: u32 = 0x00000040;
 const MFT_ENUM_FLAG_ALL: u32 = 0x0000003F;
+const MFT_MESSAGE_COMMAND_FLUSH: u32 = 0x0;
 const MFT_MESSAGE_NOTIFY_BEGIN_STREAMING: u32 = 0x10000000;
+const MFT_MESSAGE_NOTIFY_END_STREAMING: u32 = 0x10000001;
 const MFT_MESSAGE_NOTIFY_START_OF_STREAM: u32 = 0x10000003;
 const MFT_MESSAGE_NOTIFY_END_OF_STREAM: u32 = 0x10000002;
 const MFVideoInterlace_Progressive: u32 = 2;
@@ -354,6 +356,8 @@ pub fn encoderCleanup() void {
         const ProcMsgF = *const fn (?*anyopaque, u32, usize) i32;
         const proc_msg: ProcMsgF = @ptrCast(w.vtbl(p_transform)[SLOT_PROCESS_MESSAGE].?);
         _ = proc_msg(p_transform, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        _ = proc_msg(p_transform, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        _ = proc_msg(p_transform, MFT_MESSAGE_COMMAND_FLUSH, 0);
         if (p_event_gen != null) {
             rel(p_event_gen);
             p_event_gen = null;

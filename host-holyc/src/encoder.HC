@@ -167,6 +167,8 @@ U0 EncoderCleanup()
 {
     if (pTransform) {
         pTransform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        pTransform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        pTransform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
         if (pEventGen) {
             pEventGen->Release();
             pEventGen = NULL;

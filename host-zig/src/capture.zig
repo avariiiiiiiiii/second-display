@@ -3,7 +3,7 @@ const w = @import("win.zig");
 
 pub const STREAM_W: u32 = 1920;
 pub const STREAM_H: u32 = 1280;
-pub const STREAM_REFRESH: u32 = 60;
+pub const STREAM_REFRESH: u32 = 30;
 pub const FRAME_NV12: u32 = STREAM_W * STREAM_H * 3 / 2; // 3686400
 
 // ------------------------------------------------------------------ GUIDs
@@ -508,7 +508,10 @@ pub fn captureScreen() bool {
 
     var p_tex: ?*anyopaque = null;
     if (qi(p_res, &IID_ID3D11TEXTURE2D, &p_tex)) {
-        // Skip duplicate presents: nothing new since the last frame.
+        // Only reject a bogus frame with no Present timestamp. A valid frame with
+        // AccumulatedFrames == 0 must still be delivered: the caller feeds the last
+        // captured frame on every tick, otherwise the tablet's decoder starves and
+        // reconnects every ~5 s on a static virtual display.
         if (frame_info.last_present_time == 0) {
             rel(p_tex);
             rel(p_res);

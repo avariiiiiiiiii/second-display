@@ -14,6 +14,7 @@
 #define PKT_HELLO       0x01
 #define PKT_READY       0x02
 #define PKT_VIDEO       0x10
+#define PKT_PING        0x30
 #define CODEC_HEVC      2
 
 #include <string.h>
@@ -469,6 +470,23 @@ U0 AdbAmStart()
     RunHidden(cmd);
 }
 
+// Stop the client when the host is switched off from the tray: the tablet must
+// go back to its home screen instead of freezing on the last frame.
+U0 AdbAmStop()
+{
+    if (!g_adb_ready) AdbPathInit();
+    char serial[64];
+    if (AdbLinkFirstDevice(serial, 64, 1500)) {
+        U8 out[256];
+        if (AdbLinkTransportExec(serial, "shell:am force-stop com.seconddisplay.client", out, 256, 10000) >= 0) return;
+    }
+    char cmd[512];
+    strcpy(cmd, "\"");
+    strcat(cmd, g_adb_path);
+    strcat(cmd, "\" shell am force-stop com.seconddisplay.client");
+    RunHidden(cmd);
+}
+
 U0 VddDetachPhantoms()
 {
     typedef BOOL (WINAPI *PFN_EnumDisplayDevicesA)(LPCSTR, DWORD, void*, DWORD);
@@ -656,6 +674,7 @@ DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
             if (!g_host_enabled) {
                 "Tray: host disabled - stopping the stream and the virtual display.\n";
                 client_alive = FALSE;
+                AdbAmStop();
                 VddDisable();
                 was_ready = FALSE;
             } else {
@@ -768,11 +787,12 @@ U0 ServeOnce(I64 listen_sock)
     }
 
     // High-resolution clock for PTS and Watchdog
-    LARGE_INTEGER qpcFreq, qpcStart, qpcNow, qpcLastFrameDrain, qpcLastFeed;
+    LARGE_INTEGER qpcFreq, qpcStart, qpcNow, qpcLastFrameDrain, qpcLastFeed, qpcLastPing;
     QueryPerformanceFrequency(&qpcFreq);
     QueryPerformanceCounter(&qpcStart);
     qpcLastFrameDrain = qpcStart;
     qpcLastFeed.QuadPart = 0;
+    qpcLastPing = qpcStart;
 
     // Warmup 5 frames to let desktop compositor initialize
     for (I64 w = 0; w < 5; w++) {
@@ -798,15 +818,16 @@ U0 ServeOnce(I64 listen_sock)
             // CaptureScreen returns FALSE on duplicate/static frames: pace to ~60fps
             // instead of spin-feeding the same image (that was the CPU+commit blowup).
             if (CaptureFrame()) {
-                if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 166666)) {
+                if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 333333)) {
                     qpcLastFeed = qpcNow;
                 }
             } else if (has_valid_frame) {
-                // Keepalive on static screen: feed current frame every 100ms (10 fps)
-                // so the HEVC encoder emits tiny P-frames, keeping decoder and watchdog alive.
+                // Static desktop: re-send the last frame at the session's 30 fps rate,
+                // as the C#/Rust reference hosts do. A 10 fps keepalive starves the
+                // encoder and makes the tablet reconnect every ~5 s.
                 I64 idle_us = ((qpcNow.QuadPart - qpcLastFeed.QuadPart) * 1000000) / qpcFreq.QuadPart;
-                if (idle_us >= 100000) {
-                    if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 166666)) {
+                if (idle_us >= 33333) {
+                    if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 333333)) {
                         qpcLastFeed = qpcNow;
                     }
                 }
@@ -824,6 +845,13 @@ U0 ServeOnce(I64 listen_sock)
             qpcLastFrameDrain = qpcNow;
         } else {
             I64 stall_us = ((qpcNow.QuadPart - qpcLastFrameDrain.QuadPart) * 1000000) / qpcFreq.QuadPart;
+            // Heartbeat every 2 s while there is no video, so the client survives
+            // an encoder stall/recreate without reconnecting.
+            I64 ping_age_us = ((qpcNow.QuadPart - qpcLastPing.QuadPart) * 1000000) / qpcFreq.QuadPart;
+            if (ping_age_us > 2000000) {
+                SendPacket((I64)client, PKT_PING, 0, NULL);
+                qpcLastPing = qpcNow;
+            }
             if (stall_us > 6000000) {
                 "Watchdog: no encoded video for >6s, resetting session to restore capture/stream...\n";
                 client_alive = FALSE;

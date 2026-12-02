@@ -268,6 +268,27 @@ fn adbSpawnDetect() bool {
 
 pub const PORT: u16 = 27315;
 
+/// Stop the client app when the host is switched off from the tray, so the tablet
+/// returns to its home screen instead of freezing on the last frame.
+pub fn stopClient() void {
+    adbPathInit();
+    var serial: [64]u8 = undefined;
+    if (firstDevice(&serial, 1500)) {
+        var out: [256]u8 = undefined;
+        const cmd = "shell:am force-stop com.seconddisplay.client";
+        if (transportExec(serial[0..std.mem.indexOfScalar(u8, &serial, 0) orelse serial.len], cmd, &out, 10000) >= 0) return;
+    }
+    var buf: [700]u8 = undefined;
+    const prefix = "\"";
+    const suffix = "\" shell am force-stop com.seconddisplay.client";
+    const n = prefix.len + adb_path.len + suffix.len;
+    if (n >= buf.len) return;
+    @memcpy(buf[0..prefix.len], prefix);
+    @memcpy(buf[prefix.len .. prefix.len + adb_path.len], adb_path);
+    @memcpy(buf[prefix.len + adb_path.len .. n], suffix);
+    w.runHidden(buf[0..n]);
+}
+
 /// Run adb reverse tcp:27315 tcp:27315 (socket first, hidden exe fallback).
 pub fn setupReverse() void {
     adbPathInit();
