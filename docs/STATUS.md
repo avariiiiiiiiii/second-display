@@ -660,4 +660,21 @@ aarch64-linux-android` + Gradle `:app:assembleDebug` клиента проход
 ссылался на символы, которых не было в закоммиченном `win.rs`. Остальные порты (C#, host-rs, Zig,
 HolyC, driver-rs) остаются незакоммиченными — это не боевой путь.
 
+**2026-12-02, продолжение: остальные хосты доведены до паритета.**
+
+| порт | что было | что сделано | проверка |
+|---|---|---|---|
+| `host-c#` | `StopClient` написан, но не вызывался; мёртвый `SuspendedChanged` | вызов из `SetEnabled(false)`, мёртвое событие удалено; `AccumulatedFrames`, MFT-teardown | `dotnet build --no-restore`: 0 ошибок (3 старых warning'а) |
+| `host-rs` | правки были только в рабочей копии; комментарий противоречил коду | закоммичены gating-fix, `stop_client`, трей-feature, MFT-teardown; комментарий про `MFShutdown` уточнён | `cargo check --config 'build.rustflags=[]'`: 0 ошибок |
+| `host-zig` | gating усилен (`AccumulatedFrames`), keepalive 10 fps, PING только при сталле, нет stop_client | gating снят, подача 30 fps (333333 hns), PING раз в 2 с, `AdbAmStop`-аналог, MFT-teardown | `host-zig\build.ps1`: собрано |
+| `host-holyc` | тот же gating, keepalive 10 fps, PING отсутствовал, нет stop_client | те же правки + `PKT_PING` + `AdbAmStop` | `host-holyc\build.ps1`: собрано |
+
+Коммиты: `1a45335` (C# + host-rs), `532150e` (Zig + HolyC). Все четыре порта теперь имеют
+безусловную подачу кадра, heartbeat 2 с, остановку клиента из трея и корректный teardown MFT.
+Латентность клиентская (`client-rs`), поэтому отдельной правки в хостах не требовалось.
+
+`driver-rs/` остаётся незакоммиченным каркасом UMDF/IddCx с заглушками `WdfDriverCreate`/
+`IddCxDeviceInitConfig`: рабочим драйвером он не является (см. раздел про тупик с EWDK 28000).
+Пушить его как готовый — значит выдать недоделанное за сделанное.
+
 
