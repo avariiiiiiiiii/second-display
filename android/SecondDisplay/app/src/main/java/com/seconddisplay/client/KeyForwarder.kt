@@ -4,25 +4,19 @@ import android.view.KeyEvent
 
 object KeyForwarder {
     @Volatile
-    private var client: StreamClient? = null
+    private var clientActive = false
     @Volatile
     private var activityActive = false
 
-    fun attach(streamClient: StreamClient) {
-        client = streamClient
+    fun setClientActive(active: Boolean) {
+        clientActive = active
     }
-
-    fun detach(streamClient: StreamClient?) {
-        if (client === streamClient) client = null
-    }
-
-    fun hasClient(): Boolean = client != null
 
     fun setActivityActive(active: Boolean) {
         activityActive = active
     }
 
-    fun canCaptureGlobalShortcuts(): Boolean = client != null && activityActive
+    fun canCaptureGlobalShortcuts(): Boolean = clientActive && activityActive
 
     /** Keys that have a mapping on the host (see InputInjector key table). */
     fun isForwardedKey(keyCode: Int): Boolean {
@@ -81,12 +75,13 @@ object KeyForwarder {
     }
 
     fun sendKey(action: Int, keyCode: Int, metaState: Int, scanCode: Int = 0) {
+        if (!clientActive) return
         val wireAction: Byte = when (action) {
             KeyEvent.ACTION_DOWN -> 0
             KeyEvent.ACTION_UP -> 1
             else -> return
         }
-        client?.sendKey(wireAction, keyCode, metaState, scanCode)
+        NativeClient.nativeSendKey(wireAction, keyCode, metaState, scanCode)
     }
 
     fun sendAltTabTap() {

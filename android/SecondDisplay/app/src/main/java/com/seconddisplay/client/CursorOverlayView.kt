@@ -11,10 +11,6 @@ class CursorOverlayView(context: Context) : View(context) {
     private var aspectW = 0
     private var aspectH = 0
     private var cursorBitmap: Bitmap? = null
-    private var cursorBitmapW = 0
-    private var cursorBitmapH = 0
-    private var cursorShapeVersion = 0
-    private var cursorShapeGen = 0
     private var cursorVisible = false
     private var cursorX = 0
     private var cursorY = 0
@@ -34,27 +30,16 @@ class CursorOverlayView(context: Context) : View(context) {
         requestLayout()
     }
 
-    fun updateCursor(packet: CursorPacket) {
-        cursorVisible = packet.visible
-        cursorX = packet.x
-        cursorY = packet.y
-        cursorW = packet.width
-        cursorH = packet.height
-        if (packet.bgra.isNotEmpty() && packet.width > 0 && packet.height > 0) {
-            // Cache the bitmap and only rebuild it when the cursor shape actually changes.
-            // Building a Bitmap on the UI thread for every cursor update is what caused
-            // the UI to stall (the freeze): createBitmap + full-canvas redraw every frame.
-            if (cursorBitmap == null || cursorW != cursorBitmapW || cursorH != cursorBitmapH ||
-                cursorShapeVersion != cursorShapeGen
-            ) {
-                cursorBitmap?.recycle()
-                cursorBitmap = bgraToBitmap(packet.bgra, packet.width, packet.height)
-                cursorBitmapW = cursorW
-                cursorBitmapH = cursorH
-                cursorShapeVersion++
-            }
+    fun updateCursor(visible: Boolean, x: Int, y: Int, width: Int, height: Int, bgra: ByteArray?) {
+        cursorVisible = visible
+        cursorX = x
+        cursorY = y
+        cursorW = width
+        cursorH = height
+        if (bgra != null && bgra.isNotEmpty() && width > 0 && height > 0) {
+            cursorBitmap?.recycle()
+            cursorBitmap = bgraToBitmap(bgra, width, height)
         }
-        // postInvalidateOnAnimation: redraw on the next vsync, not synchronously.
         postInvalidateOnAnimation()
     }
 

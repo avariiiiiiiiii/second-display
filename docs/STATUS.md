@@ -647,4 +647,9 @@ input-буферы MediaCodec, цикл кормит кодек нескольк
 `--max-fps` оставлен 30 — это сознательный предел Iris Xe (`FpsOptions.cs`); 60 fps не проверялись,
 чтобы не ломать стрим во время звонка.
 
+**Обвязка нативного клиента закоммичена.** `MainActivity`/`KeyForwarder`/`CursorOverlayView` переведены
+на `NativeClient` (JNI), добавлены `NativeClient.kt` и `jniLibs/arm64-v8a/libseconddisplay_client.so`,
+старые `Protocol.kt`/`StreamClient.kt` удалены. Раньше всё это было только в рабочей копии: из чистого
+клона собрался бы старый Kotlin-клиент с тем же лагом, хотя crate `client-rs` уже был в git.
+
 
