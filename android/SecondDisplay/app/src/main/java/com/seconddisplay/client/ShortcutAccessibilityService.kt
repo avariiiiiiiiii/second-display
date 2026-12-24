@@ -6,17 +6,38 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
 /**
- * Global key capture (runs before apps see the keys). While the client is connected and the
- * activity is in the foreground, forwards modifier keys and ANY key pressed with a modifier
- * (Win/Ctrl/Alt/Shift) to the host — so arbitrary Windows hotkeys work without hardcoding
- * individual combinations. The host synthesizes held modifiers from the metaState.
+ * Global key capture (runs before apps see the keys) + built-in ADB Guard.
+ * While the client is connected and the activity is in the foreground, forwards modifier keys
+ * and ANY key pressed with a modifier (Win/Ctrl/Alt/Shift) to the host — so arbitrary Windows
+ * hotkeys work without hardcoding individual combinations. In parallel, monitors window state
+ * changes to disable USB debugging when Fortnite is active and restore it on exit.
  */
 class ShortcutAccessibilityService : AccessibilityService() {
     private val heldModifierKeys = mutableSetOf<Int>()
+    private var adbGuard: AdbGuardController? = null
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onCreate() {
+        super.onCreate()
+        adbGuard = AdbGuardController(this)
+    }
 
-    override fun onInterrupt() = Unit
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        (adbGuard ?: AdbGuardController(this).also { adbGuard = it }).onServiceConnected()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        adbGuard?.onAccessibilityEvent(event)
+    }
+
+    override fun onInterrupt() {
+        adbGuard?.cancel()
+    }
+
+    override fun onDestroy() {
+        adbGuard?.cancel()
+        super.onDestroy()
+    }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (!KeyForwarder.canCaptureGlobalShortcuts()) return false

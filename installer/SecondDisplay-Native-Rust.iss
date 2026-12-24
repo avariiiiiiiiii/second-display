@@ -87,10 +87,21 @@ begin
       exit;
     end;
 
-    // Always register Native Rust at logon; this installer intentionally does not launch it now.
+    // Always register Native Rust at logon and push the bundled Android client APK (with ADB Guard).
     Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\seconddisplay-setup.ps1') +
-              '" -AppDir "' + ExpandConstant('{app}') + '" -ExeName "{#HostExeName}" -TaskName "{#TaskName}" -RegisterTask';
-    if (not Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
-      MsgBox('Native Rust установлен, но не удалось зарегистрировать автозапуск. Запустите установщик от имени администратора повторно.', mbError, MB_OK);
+              '" -AppDir "' + ExpandConstant('{app}') + '" -ExeName "{#HostExeName}" -TaskName "{#TaskName}" -RegisterTask -PushApk';
+    if Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    begin
+      if ResultCode = 2 then
+        MsgBox('Хост установлен, но приложение НЕ удалось поставить на планшет.' + #13#10 + #13#10 +
+               'Подключите планшет по USB, включите «Отладку по USB» и подтвердите запрос на планшете, ' +
+               'затем повторите установку клиента командой:' + #13#10 +
+               '"' + ExpandConstant('{app}\seconddisplay-setup.ps1') + '" -AppDir "' + ExpandConstant('{app}') + '" -PushApk',
+               mbInformation, MB_OK);
+      if ResultCode = 1 then
+        MsgBox('Native Rust установлен, но не удалось зарегистрировать автозапуск. Запустите установщик от имени администратора повторно.', mbError, MB_OK);
+    end
+    else
+      MsgBox('Не удалось выполнить пост-установку (seconddisplay-setup.ps1).', mbError, MB_OK);
   end;
 end;

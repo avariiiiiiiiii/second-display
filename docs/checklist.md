@@ -30,8 +30,8 @@
 - [x] **Ярлыки:** создание ярлыка в меню «Пуск» и опционально на «Рабочем столе».
 - [x] **Комплектность:** инсталлятор включает в себя исполняемый файл хоста, утилиты `adb` (platform-tools), готовый APK клиента, конфигурационные скрипты.
 - [x] **Автогранты клиента без тапов по экрану (`seconddisplay-setup.ps1 -PushApk`):**
-  - [x] Установка `install -r -g`, затем `pm grant` рантайма (`POST_NOTIFICATIONS`, `READ_MEDIA_*`), `appops set SYSTEM_ALERT_WINDOW allow`.
-  - [x] Включение `ShortcutAccessibilityService` через `settings put secure enabled_accessibility_services` + верификация; при блокировке OEM — честный WARNING с путём `Settings > Accessibility > SecondDisplay`.
+  - [x] Установка `install -r -g`, затем `pm grant` рантайма (`POST_NOTIFICATIONS`, `READ_MEDIA_*`) и `WRITE_SECURE_SETTINGS` (с верификацией через `dumpsys package`), `appops set SYSTEM_ALERT_WINDOW allow`.
+  - [x] Включение `ShortcutAccessibilityService` (горячие клавиши + встроенный ADB Guard) через `settings put secure enabled_accessibility_services` (с удалением устаревшего `local.adbguard/*`) + верификация; при блокировке OEM — честный WARNING с путём `Settings > Accessibility > SecondDisplay`.
   - [x] Отдельный детект `unauthorized` (непринят RSA-диалог «Allow USB debugging?») с командой повтора `-PushApk`; `pm grant` без `GRANT_RUNTIME_PERMISSIONS` у shell не используется.
   - [x] Автостарт клиента после установки (`am start -n com.seconddisplay.client/.MainActivity`).
 - [x] **Деинсталляция:** чистое удаление всех файлов, удаление запланированных задач Windows, очистка временных логов в `%LOCALAPPDATA%\SecondDisplay`.
@@ -135,6 +135,9 @@
 - [x] **Автопереподключение:**
   - [x] При обрыве соединения — фоновое повторное подключение каждые 1–2 секунды без зависания интерфейса.
   - [x] Сохранение параметров (IP, порт, выбранное разрешение).
+- [x] **Встроенный ADB Guard (`AdbGuardStateMachine` + `AdbGuardController` в `ShortcutAccessibilityService`):**
+  - [x] Автоматическое отключение `Settings.Global.ADB_ENABLED` при запуске `com.epicgames.fortnite` и включение обратно через 600 мс после выхода (с игнорированием оверлеев ColorOS/SystemUI и IME).
+  - [x] Автоматическая выдача `WRITE_SECURE_SETTINGS` и включение Accessibility-сервиса через `installer/seconddisplay-setup.ps1`.
 
 ---
 

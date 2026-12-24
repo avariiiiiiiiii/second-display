@@ -8,11 +8,12 @@
 
 | Файл / Папка | Что это |
 |---|---|
+| `SecondDisplay-Native-Rust-Setup-0.1.5.exe` | Единый мультиязычный установщик хоста на **Native Rust (0 зависимостей)** |
 | `SecondDisplay-CSharp-Setup-1.0.0.exe` | Единый мультиязычный установщик хоста на **C# (.NET 8)** |
 | `SecondDisplay-HolyC-Setup-1.0.0.exe`  | Единый мультиязычный установщик хоста на **HolyC** |
 | `SecondDisplay-Asm-Setup-1.0.0.exe`    | Единый мультиязычный установщик хоста на **чистом Assembly (x64)** |
 | `SecondDisplay-Rust-Setup-1.0.0.exe`   | Единый мультиязычный установщик хоста на **Rust** |
-| `android/app-debug.apk`                | Android-клиент (debug APK) |
+| `android/app-debug.apk`                | Android-клиент (debug APK, `client-rs` + встроенный ADB Guard) |
 
 ## Как собрать установщики (Windows)
 

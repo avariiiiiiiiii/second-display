@@ -1,4 +1,4 @@
-<#
+﻿<#
   SecondDisplay post-install helper (run elevated by the installer / uninstaller).
 
   Responsibilities:
@@ -128,21 +128,42 @@ function Push-ClientApk {
                 Log ("  grant ${perm}: " + ($g -join " / "))
             }
         }
+        # Built-in ADB Guard (auto-toggles USB debugging around Fortnite) requires WRITE_SECURE_SETTINGS.
+        $gSec = & $adb -s $s shell pm grant $pkg android.permission.WRITE_SECURE_SETTINGS 2>&1
+        $secCheck = (& $adb -s $s shell "dumpsys package $pkg | grep WRITE_SECURE_SETTINGS" 2>&1) -join ' '
+        if ($secCheck -match 'WRITE_SECURE_SETTINGS:\s*granted=true') {
+            Log "  grant android.permission.WRITE_SECURE_SETTINGS: granted=true"
+        } else {
+            Log ("  WARNING: WRITE_SECURE_SETTINGS grant not confirmed (" + ($gSec -join ' / ') + "). Run manually: adb shell pm grant $pkg android.permission.WRITE_SECURE_SETTINGS")
+        }
         $ao = & $adb -s $s shell appops set $pkg SYSTEM_ALERT_WINDOW allow 2>&1
         Log ("  appops SYSTEM_ALERT_WINDOW: " + ($ao -join " / "))
 
-        # Accessibility (global hotkeys): enabled via settings, no screen tap needed on most
-        # builds. Some OEMs ignore the put — then Grant-Accessibility returns a warning and the
-        # user flips one toggle in Settings > Accessibility > SecondDisplay.
-        $cur = (& $adb -s $s shell settings get secure enabled_accessibility_services 2>&1) -join ''
-        if ($cur -notmatch [regex]::Escape($a11y)) {
-            $new = if ($cur -match 'null|^\s*$') { $a11y } else { "$cur`:$a11y" }
-            & $adb -s $s shell settings put secure enabled_accessibility_services "$new" 2>&1 | Out-Null
-            & $adb -s $s shell settings put secure accessibility_enabled 1 2>&1 | Out-Null
+        # Accessibility (global hotkeys + built-in ADB Guard): enabled via settings, no screen tap
+        # needed on most builds. Also strip legacy standalone local.adbguard service if present so
+        # two accessibility services do not race over Settings.Global.ADB_ENABLED.
+        $curRaw = ((& $adb -s $s shell settings get secure enabled_accessibility_services 2>&1) -join '').Trim()
+        $services = @()
+        if ($curRaw -and $curRaw -notmatch '^null$') {
+            foreach ($entry in ($curRaw -split ':')) {
+                $e = $entry.Trim()
+                if ($e -and ($e -notlike 'local.adbguard/*')) {
+                    $services += $e
+                }
+            }
         }
-        $verify = (& $adb -s $s shell settings get secure enabled_accessibility_services 2>&1) -join ''
-        if ($verify -match [regex]::Escape($a11y)) {
-            Log "  accessibility service enabled."
+        $a11yFull = "$pkg/com.seconddisplay.client.ShortcutAccessibilityService"
+        if (($services -notcontains $a11y) -and ($services -notcontains $a11yFull)) {
+            $services += $a11y
+        }
+        $new = ($services -join ':')
+        if ($new -ne $curRaw) {
+            & $adb -s $s shell settings put secure enabled_accessibility_services "$new" 2>&1 | Out-Null
+        }
+        & $adb -s $s shell settings put secure accessibility_enabled 1 2>&1 | Out-Null
+        $verify = ((& $adb -s $s shell settings get secure enabled_accessibility_services 2>&1) -join '').Trim()
+        if (($verify -match [regex]::Escape($a11y)) -or ($verify -match [regex]::Escape($a11yFull))) {
+            Log "  accessibility service enabled ($verify)."
         } else {
             Log "  WARNING: accessibility service NOT enabled (OEM blocked settings put). Enable manually: Settings > Accessibility > SecondDisplay > On."
         }

@@ -112,6 +112,13 @@ if ((-not (Test-Path $rustExe)) -and (-not $SkipHostBuild)) {
     }
 }
 
+$nativeRustExe = Join-Path $root 'host-native-rs\target\release\seconddisplay-host-native.exe'
+if ((-not (Test-Path $nativeRustExe)) -and (-not $SkipHostBuild)) {
+    Write-Host "Building Native Rust Host..." -ForegroundColor Yellow
+    & cargo build --release --manifest-path (Join-Path $root 'host-native-rs\Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw "Native Rust host build failed ($LASTEXITCODE)" }
+}
+
 # ---------------------------------------------------------------- 3) Stage and Compile Hosts
 $allTargets = @(
     @{

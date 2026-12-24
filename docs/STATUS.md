@@ -677,4 +677,44 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 `IddCxDeviceInitConfig`: рабочим драйвером он не является (см. раздел про тупик с EWDK 28000).
 Пушить его как готовый — значит выдать недоделанное за сделанное.
 
+## 2026-12-24: встроенный ADB Guard в Android-клиенте и всех установщиках
+
+**Цель.** Влить функциональность отдельной утилиты `adb-guard` (автоматическое отключение
+`Settings.Global.ADB_ENABLED` при запуске `com.epicgames.fortnite` и возврат через 600 мс после
+выхода, с игнорированием системных/ColorOS оверлеев и IME) непосредственно в Android-клиент
+`com.seconddisplay.client` и раздать во все сборки/установщики.
+
+**Реализация.**
+- `android/SecondDisplay/app/src/main/java/com/seconddisplay/client/AdbGuardStateMachine.kt` —
+  чистая state-machine (100% паритет с `adb-guard`: `TARGET_PKG = com.epicgames.fortnite`,
+  debounce 600 мс, 14 игнорируемых системных/ColorOS пакетов, проверка IME и видимых окон).
+- `android/SecondDisplay/app/src/main/java/com/seconddisplay/client/AdbGuardController.kt` —
+  адаптер под `AccessibilityService` (`onServiceConnected` с write-пробой `ADB_ENABLED`,
+  `TYPE_WINDOW_STATE_CHANGED`/`TYPE_WINDOWS_CHANGED`, `SharedPreferences`-статус, лог с тегом
+  `SecondDisplayAdbGuard`).
+- `ShortcutAccessibilityService.kt` + `res/xml/shortcut_accessibility_service.xml` +
+  `AndroidManifest.xml` + `res/values/strings.xml` — объединённый Accessibility-сервис (горячие
+  клавиши Windows + ADB Guard в одном тумблере), добавлено разрешение `WRITE_SECURE_SETTINGS`,
+  флаг `flagRetrieveInteractiveWindows` и `canRetrieveWindowContent="true"`.
+- `installer/seconddisplay-setup.ps1` — автоматический `pm grant WRITE_SECURE_SETTINGS` с
+  проверкой через `dumpsys package`, чистое включение `com.seconddisplay.client/.ShortcutAccessibilityService`
+  и снятие устаревшей записи `local.adbguard/*` из `enabled_accessibility_services` (чтобы два
+  сервиса не конфликтовали за `adb_enabled`).
+- `installer/SecondDisplay-Native-Rust.iss` и `scripts/build-installers.ps1` — добавлен `-PushApk`
+  в пост-установку Native Rust и автосборка `host-native-rs` в `build-installers.ps1`.
+
+**Проверка.**
+- Юнит-тесты Gradle (`:app:testDebugUnitTest`, `AdbGuardStateMachineTest`): **8/8 зелёные**.
+- Собран свежий `app-debug.apk` (4,28 МБ, содержит `lib/arm64-v8a/libseconddisplay_client.so` и
+  `android.permission.WRITE_SECURE_SETTINGS`), обновлён в `releases/android/`, в обоих
+  `C:\Program Files\SecondDisplay (*)` и пересобран во все 5 установщиков (`Native-Rust 0.1.5`,
+  `HolyC/Asm/CSharp/Rust 1.0.0`).
+- Живой деплой на OPPO Pad 3 Pro (`d73f5cf6`) через `seconddisplay-setup.ps1 -PushApk`:
+  - `dumpsys package com.seconddisplay.client`: `WRITE_SECURE_SETTINGS: granted=true`;
+  - `enabled_accessibility_services`: `com.seconddisplay.client/.ShortcutAccessibilityService`;
+  - `adb logcat -s SecondDisplayAdbGuard`: `Service connected; adb_enabled=1; probe=write_ok`.
+- Осталось проверить на устройстве: живой запуск и выход из Fortnite (убедиться, что игра не
+  ругается на USB-отладку и после выхода `SecondDisplay` сам возвращается).
+
+
 
