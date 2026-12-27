@@ -1,0 +1,262 @@
+namespace blood_host
+
+// GPU pipeline selftest: real DXGI capture -> D3D11 VPP (BGRA->NV12) -> HEVC MFT zero-copy.
+// Also verifies the VPP NV12 output against the CPU BT.601 limited-range converter on a real frame.
+
+pub struct GpuSelftest {
+    pub ok: bool,
+    pub stage: str,
+    pub hr: i32,
+    pub hw: bool,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u64,
+    pub bytes: u64,
+    pub keyframes: u64,
+    pub vpp_hr: i32,
+    pub y_min: u32,
+    pub y_max: u32,
+    pub u_min: u32,
+    pub u_max: u32,
+    pub y_mad_x100: u64,
+    pub uv_mad_x100: u64,
+}
+
+fn selftest_fail(stage: str, hr: i32) -> GpuSelftest {
+    GpuSelftest {
+        ok: false,
+        stage: stage.clone(),
+        hr: hr,
+        hw: false,
+        width: 0u32,
+        height: 0u32,
+        frames: 0u64,
+        bytes: 0u64,
+        keyframes: 0u64,
+        vpp_hr: 0i32,
+        y_min: 0u32,
+        y_max: 0u32,
+        u_min: 0u32,
+        u_max: 0u32,
+        y_mad_x100: 0u64,
+        uv_mad_x100: 0u64,
+    }
+}
+
+/// Compare the GPU VPP NV12 texture against CPU BT.601 limited-range conversion of the same BGRA frame.
+fn compare_nv12(cap: DxgiSession, mut conv: GpuConverter, nvtex: u64) -> GpuSelftest needs { ComCall, std.Unsafe } {
+    // CPU BGRA: copy the captured GPU desktop texture into the persistent BGRA staging texture.
+    let cp0 = ComCall.context_copy_resource(com_slot(cap.context, 47u64), cap.context, cap.staging, cap.gpu_tex)
+    if cp0 < 0i32 { return selftest_fail("copy BGRA->staging", cp0) }
+    let bmap = MappedSub { data: 0u64, row_pitch: 0u32, depth_pitch: 0u32 }
+    let hm0 = ComCall.context_map(com_slot(cap.context, 14u64), cap.context, cap.staging, 0u32, 1u32, 0u32, mut bmap)
+    if hm0 < 0i32 || bmap.data == 0u64 { return selftest_fail("map BGRA staging", hm0) }
+    let w = conv.width
+    let h = conv.height
+    let cpu_nv12 = bgra_to_nv12_ptr(bmap.data, bmap.row_pitch.to_u64(), w.to_u64(), h.to_u64())
+    let _ = ComCall.context_unmap(com_slot(cap.context, 15u64), cap.context, cap.staging, 0u32)
+
+    // GPU NV12 -> NV12 staging texture.
+    let td = TexDesc { width: w, height: h, mip_levels: 1u32, array_size: 1u32, format: 103u32, sample_count: 1u32, sample_quality: 0u32, usage: 3u32, bind_flags: 0u32, cpu_access: 0x20000u32, misc: 0u32 }
+    let st_out = PtrOut { value: 0u64 }
+    let hc = ComCall.device_create_texture2d(com_slot(cap.device, 5u64), cap.device, mut td, 0u64, mut st_out)
+    if hc < 0i32 || st_out.value == 0u64 { return selftest_fail("CreateTexture2D(NV12 staging)", hc) }
+    let staging = st_out.value
+    let cp1 = ComCall.context_copy_resource(com_slot(cap.context, 47u64), cap.context, staging, nvtex)
+    if cp1 < 0i32 { com_release(staging); return selftest_fail("copy NV12->staging", cp1) }
+    let gmap = MappedSub { data: 0u64, row_pitch: 0u32, depth_pitch: 0u32 }
+    let hm1 = ComCall.context_map(com_slot(cap.context, 14u64), cap.context, staging, 0u32, 1u32, 0u32, mut gmap)
+    if hm1 < 0i32 || gmap.data == 0u64 { com_release(staging); return selftest_fail("map NV12 staging", hm1) }
+
+    let gp = std.ffi.Ptr<u8>.from_raw(gmap.data)
+    let pitch = gmap.row_pitch.to_u64()
+    let ww = w.to_u64()
+    let hh = h.to_u64()
+    let y_min: u32 = 255u32
+    let y_max: u32 = 0u32
+    let u_min: u32 = 255u32
+    let u_max: u32 = 0u32
+    let y_sum: u64 = 0u64
+    let y_cnt: u64 = 0u64
+    let uv_sum: u64 = 0u64
+    let uv_cnt: u64 = 0u64
+    // Sample luma every 4th pixel; UV every 4th chroma sample.
+    let y: u64 = 0u64
+    while y < hh {
+        let x: u64 = 0u64
+        while x < ww {
+            let gy = gp.read_at(y * pitch + x).to_u32()
+            let cy = cpu_nv12[y * ww + x].to_u32()
+            if gy < y_min { y_min = gy }
+            if gy > y_max { y_max = gy }
+            let d: u64 = if gy >= cy { (gy - cy).to_u64() } else { (cy - gy).to_u64() }
+            y_sum += d
+            y_cnt += 1u64
+            x += 4u64
+        }
+        y += 4u64
+    }
+    let y_base = pitch * hh
+    let cpu_uv_base = ww * hh
+    let ch = hh / 2u64
+    let cw = ww / 2u64
+    let cyi: u64 = 0u64
+    while cyi < ch {
+        let cxi: u64 = 0u64
+        while cxi < cw {
+            let gu = gp.read_at(y_base + cyi * pitch + cxi * 2u64).to_u32()
+            let gv = gp.read_at(y_base + cyi * pitch + cxi * 2u64 + 1u64).to_u32()
+            let cu = cpu_nv12[cpu_uv_base + cyi * ww + cxi * 2u64].to_u32()
+            let cv = cpu_nv12[cpu_uv_base + cyi * ww + cxi * 2u64 + 1u64].to_u32()
+            if gu < u_min { u_min = gu }
+            if gu > u_max { u_max = gu }
+            let du: u64 = if gu >= cu { (gu - cu).to_u64() } else { (cu - gu).to_u64() }
+            let dv: u64 = if gv >= cv { (gv - cv).to_u64() } else { (cv - gv).to_u64() }
+            uv_sum += du + dv
+            uv_cnt += 2u64
+            cxi += 4u64
+        }
+        cyi += 4u64
+    }
+    let _ = ComCall.context_unmap(com_slot(cap.context, 15u64), cap.context, staging, 0u32)
+    com_release(staging)
+    let y_mad = if y_cnt > 0u64 { (y_sum * 100u64) / y_cnt } else { 0u64 }
+    let uv_mad = if uv_cnt > 0u64 { (uv_sum * 100u64) / uv_cnt } else { 0u64 }
+    GpuSelftest {
+        ok: true,
+        stage: "color",
+        hr: 0i32,
+        hw: false,
+        width: w,
+        height: h,
+        frames: 0u64,
+        bytes: 0u64,
+        keyframes: 0u64,
+        vpp_hr: conv.last_hr,
+        y_min: y_min,
+        y_max: y_max,
+        u_min: u_min,
+        u_max: u_max,
+        y_mad_x100: y_mad,
+        uv_mad_x100: uv_mad,
+    }
+}
+
+pub fn gpu_selftest(frames: u64) -> GpuSelftest needs { Dxgi, ComCall, VpCall, Mf, MfCall, K32, User32, std.Unsafe, std.sys.Clock } {
+    let target = pick_capture_target()
+    let cap_opt = dxgi_open(target)
+    let cap = match cap_opt {
+        Option.Some(c) => c,
+        Option.None => return selftest_fail("dxgi_open", -1i32),
+    }
+    let w = cap.width & 0xFFFFFFFEu32
+    let h = cap.height & 0xFFFFFFFEu32
+    let vp = gpu_converter_new(cap.device, cap.context, cap.width, cap.height, w, h, 30u32)
+    let vp_ok = vp.ok
+    let vp_stage = vp.stage
+    let vp_hr = vp.hr
+    let conv = vp.conv
+    if !vp_ok {
+        let cc = cap
+        dxgi_close(mut cc)
+        return selftest_fail(vp_stage, vp_hr)
+    }
+    let eo = hevc_open_ex(w, h, 30u32, 12_000_000u32, cap.device)
+    let eo_hw = eo.used_hw
+    let eo_stage = eo.stage
+    let eo_hr = eo.hr
+    let enc = match eo.enc {
+        Option.Some(e) => e,
+        Option.None => {
+            let cc = conv
+            gpu_converter_close(mut cc)
+            let capc = cap
+            dxgi_close(mut capc)
+            return selftest_fail(eo_stage, eo_hr)
+        },
+    }
+    // First captured GPU frame.
+    let gs = 0i32
+    let tries: u32 = 0u32
+    while tries < 60u32 && gs != 1i32 {
+        gs = dxgi_grab_gpu(mut cap, 100u32)
+        tries += 1u32
+    }
+    if gs != 1i32 && gs != 2i32 {
+        let en = enc
+        hevc_close(mut en)
+        let cv = conv
+        gpu_converter_close(mut cv)
+        let cc = cap
+        dxgi_close(mut cc)
+        return selftest_fail("dxgi_grab_gpu", gs)
+    }
+    let first_tex = gpu_convert(mut conv, cap.gpu_tex)
+    if first_tex == 0u64 {
+        let vhr = conv.last_hr
+        let en = enc
+        hevc_close(mut en)
+        let cv = conv
+        gpu_converter_close(mut cv)
+        let cc = cap
+        dxgi_close(mut cc)
+        return selftest_fail("gpu_convert", vhr)
+    }
+    let stats = compare_nv12(cap, mut conv, first_tex)
+    if !stats.ok {
+        let en = enc
+        hevc_close(mut en)
+        let cv = conv
+        gpu_converter_close(mut cv)
+        let cc = cap
+        dxgi_close(mut cc)
+        return stats
+    }
+    // Encode through the zero-copy GPU input path.
+    let enc2 = enc
+    let guard: u64 = 0u64
+    let max_guard: u64 = 6000u64 + frames * 300u64
+    while guard < max_guard {
+        guard += 1u64
+        if !enc2.faulted {
+            let tex = gpu_convert(mut conv, cap.gpu_tex)
+            if tex == 0u64 {
+                stats.ok = false
+                stats.stage = "gpu_convert(stream)"
+                stats.vpp_hr = conv.last_hr
+                break
+            }
+            let pts = std.time.wall_ns() / 1000i64
+            hevc_submit_texture(mut enc2, tex, pts)
+            let outs = hevc_pump(mut enc2)
+            for f in outs {
+                let l = f.len
+                let k = f.keyframe
+                stats.frames += 1u64
+                stats.bytes += l
+                if k { stats.keyframes += 1u64 }
+            }
+        }
+        if enc2.faulted { break }
+        if stats.frames >= frames && stats.keyframes >= 1u64 { break }
+        std.time.sleep(std.time.Duration { ns: 1_000_000i64 })
+    }
+    let failed = enc2.faulted
+    let fail_hr = enc2.fail_hr
+    hevc_close(mut enc2)
+    gpu_converter_close(mut conv)
+    dxgi_close(mut cap)
+    stats.hw = eo_hw
+    // Range sanity: BT.601 limited luma must stay inside 16..235; mean abs diff vs CPU path small.
+    let color_ok = stats.y_min >= 16u32 && stats.y_max <= 235u32 && stats.y_mad_x100 <= 600u64 && stats.uv_mad_x100 <= 1500u64
+    stats.ok = !failed && stats.frames >= frames && stats.keyframes >= 1u64 && stats.ok && color_ok
+    if failed {
+        stats.stage = "encode"
+        stats.hr = fail_hr
+    } else if !color_ok {
+        stats.stage = "color_range"
+    } else if stats.ok {
+        stats.stage = "ok"
+    }
+    stats
+}

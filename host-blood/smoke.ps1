@@ -47,7 +47,7 @@ function Read-Packet($stream) {
     return @{ Type = $ty; Payload = $pay }
 }
 
-function Invoke-ListenClient([int]$secs, [bool]$streamMode, [string[]]$ExtraArgs = @(), [int]$MinKeyframes = 1, [int]$ExpectRefresh = 0) {
+function Invoke-ListenClient([int]$secs, [bool]$streamMode, [string[]]$ExtraArgs = @(), [int]$MinKeyframes = 1, [int]$ExpectRefresh = 0, [int]$ExpectGpu = -1) {
     $outFile = Join-Path $env:TEMP ("sd_smoke_" + [guid]::NewGuid().ToString("N") + ".txt")
     $arg = if ($streamMode) { "--listen-stream-test" } else { "--listen-test" }
     $extra = if ($streamMode) { @("$secs") + $ExtraArgs } else { @("2") }
@@ -110,8 +110,18 @@ function Invoke-ListenClient([int]$secs, [bool]$streamMode, [string[]]$ExtraArgs
         if ($hostOut -notmatch "rebuilds=\d+ kf_forced=\d+") { throw "host did not report keyframe recovery stats" }
         if ($ExpectRefresh -gt 0 -and $ready[2] -ne $ExpectRefresh) { throw "READY refresh $($ready[2]) != $ExpectRefresh" }
         if ($keys -lt $MinKeyframes) { throw "expected >= $MinKeyframes keyframes, got $keys" }
+        $gpuFrames = -1
+        if ($hostOut -match "gpu_frames=(\d+)") { $gpuFrames = [int]$Matches[1] }
+        if ($ExpectGpu -eq 1) {
+            if ($hostOut -notmatch "gpu=1 ") { throw "GPU path not active" }
+            if ($gpuFrames -le 0) { throw "gpu_frames is zero ($gpuFrames)" }
+            if ($hostOut -notmatch "gpu_fallback=0") { throw "GPU path fell back to CPU" }
+            if ($hostOut -notmatch "vpp_err=0") { throw "VPP reported errors" }
+        } elseif ($ExpectGpu -eq 0) {
+            if ($hostOut -notmatch "gpu=0 gpu_frames=0 gpu_fallback=0 vpp_err=0") { throw "expected CPU path (gpu=0 gpu_frames=0 gpu_fallback=0 vpp_err=0)" }
+        }
         if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) { throw "host exit $($p.ExitCode)" }
-        Write-Host "PASS listen-stream-test: READY=$($ready[0])x$($ready[1])@$($ready[2]) video=$videoPackets payloadBytes=$videoPayload keyframes=$keys cursors=$cursors cursorBgraBytes=$cursorBgra pings=$pings"
+        Write-Host "PASS listen-stream-test: READY=$($ready[0])x$($ready[1])@$($ready[2]) video=$videoPackets payloadBytes=$videoPayload keyframes=$keys cursors=$cursors cursorBgraBytes=$cursorBgra pings=$pings gpuFrames=$gpuFrames"
     }
 }
 
@@ -134,9 +144,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "selftest-hevc failed" }
     }
     Step "--tray-test" { & $exe --tray-test 1 | Write-Host; if ($LASTEXITCODE -ne 0) { throw "tray-test failed" } }
+    Step "--selftest-gpu" {
+        $o = & $exe --selftest-gpu 12
+        $o | Write-Host
+        if ($LASTEXITCODE -ne 0) { throw "selftest-gpu failed" }
+        if (($o -join " ") -notmatch "ok=true") { throw "selftest-gpu did not report ok=true" }
+    }
     Step "--listen-test client" { Invoke-ListenClient 2 $false }
-    Step "--listen-stream-test client" { Invoke-ListenClient 5 $true @() 2 30 }
-    Step "--listen-stream-test --fps 15 --bitrate 16" { Invoke-ListenClient 2 $true @("--fps","15","--bitrate","16") 1 15 }
+    Step "--listen-stream-test client (GPU default)" { Invoke-ListenClient 6 $true @() 2 30 1 }
+    Step "--listen-stream-test client (--cpu)" { Invoke-ListenClient 5 $true @("--cpu") 2 30 0 }
+    Step "--listen-stream-test --fps 15 --bitrate 16" { Invoke-ListenClient 2 $true @("--fps","15","--bitrate","16") 1 15 1 }
 } finally { Pop-Location }
 
 if ($failures -gt 0) { Write-Host "SMOKE FAILED ($failures)"; exit 1 }

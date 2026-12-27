@@ -81,6 +81,7 @@ pub shareable extern service ComCall {
     @indirect fn context_map(fp: u64, ctx: u64, res: u64, sub: u32, map_type: u32, flags: u32, mut mapped: MappedSub) -> i32;
     @indirect fn context_unmap(fp: u64, ctx: u64, res: u64, sub: u32) -> i32;
     @indirect fn get_frame_pointer_shape(fp: u64, obj: u64, size: u32, buffer: u64, mut required: U32Out, mut info: PointerShapeInfo) -> i32;
+    @indirect fn set_multithread_protected(fp: u64, obj: u64, enable: i32) -> i32;
 }
 
 pub const IID_IDXGIFACTORY1: [u8; 16] = [0x78u8, 0xAE, 0x0A, 0x77, 0x6F, 0xF2, 0xBA, 0x4D, 0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87]
@@ -178,6 +179,8 @@ pub struct DxgiSession {
     pub output1: u64,
     pub dup: u64,
     pub staging: u64,
+    pub gpu_tex: u64,
+    pub gpu_ready: bool,
     pub shape_ptr: u64,
     pub shape_cap: u32,
     pub width: u32,
@@ -340,6 +343,11 @@ pub fn dxgi_open(target: str) -> Option<DxgiSession> needs { Dxgi, ComCall, K32,
         com_release(chosen_output1)
         return Option.None
     }
+    let mt = PtrOut { value: 0u64 }
+    if ComCall.query_interface(com_slot(device.value, 0u64), device.value, IID_ID3D11MULTITHREAD[0u64..16u64], mut mt) >= 0i32 && mt.value != 0u64 {
+        let _ = ComCall.set_multithread_protected(com_slot(mt.value, 5u64), mt.value, 1i32)
+        com_release(mt.value)
+    }
     let dup = PtrOut { value: 0u64 }
     let hrdp = ComCall.duplicate_output(com_slot(chosen_output1, 22u64), chosen_output1, device.value, mut dup)
     if hrdp < 0i32 || dup.value == 0u64 {
@@ -365,6 +373,8 @@ pub fn dxgi_open(target: str) -> Option<DxgiSession> needs { Dxgi, ComCall, K32,
         output1: chosen_output1,
         dup: dup.value,
         staging: staging.value,
+        gpu_tex: 0u64,
+        gpu_ready: false,
         shape_ptr: shape_ptr,
         shape_cap: 65536u32,
         width: width,
@@ -389,6 +399,7 @@ pub fn dxgi_close(mut s: DxgiSession) needs { ComCall, K32, std.Unsafe } {
         s.mapped_active = false
     }
     if s.staging != 0u64 { com_release(s.staging); s.staging = 0u64 }
+    if s.gpu_tex != 0u64 { com_release(s.gpu_tex); s.gpu_tex = 0u64 }
     if s.dup != 0u64 { com_release(s.dup); s.dup = 0u64 }
     if s.context != 0u64 { com_release(s.context); s.context = 0u64 }
     if s.device != 0u64 { com_release(s.device); s.device = 0u64 }
@@ -399,20 +410,26 @@ pub fn dxgi_close(mut s: DxgiSession) needs { ComCall, K32, std.Unsafe } {
     }
 }
 
-/// Acquire one Desktop Duplication frame. Returns 1 when new pixels were mapped into mapped
-/// (caller converts then calls dxgi_end_frame), 0 on timeout/pointer-only/busy, negative on error.
-pub fn dxgi_grab(mut s: DxgiSession, timeout_ms: u32, mut mapped: MappedSub) -> i32 needs { ComCall, std.Unsafe } {
-    mapped.data = 0u64
-    mapped.row_pitch = 0u32
-    mapped.depth_pitch = 0u32
+/// Shared Desktop Duplication acquire + cursor decode.
+/// Returns 1 on acquired frame (resource may be null when no new pixels), 0 timeout, -2 access lost, -1 other error, -3 re-duplicate failed.
+fn dxgi_acquire(mut s: DxgiSession, timeout_ms: u32, mut info: FrameInfo, mut resource: PtrOut) -> i32 needs { ComCall, std.Unsafe } {
+    resource.value = 0u64
+    info.last_present = 0i64
+    info.last_mouse = 0i64
+    info.accumulated = 0u32
+    info.rects_coalesced = 0i32
+    info.protected = 0i32
+    info.pointer_x = 0i32
+    info.pointer_y = 0i32
+    info.pointer_visible = 0i32
+    info.meta_size = 0u32
+    info.shape_size = 0u32
     if s.dup == 0u64 {
         let nd = PtrOut { value: 0u64 }
         let hr = ComCall.duplicate_output(com_slot(s.output1, 22u64), s.output1, s.device, mut nd)
         if hr < 0i32 || nd.value == 0u64 { return -3i32 }
         s.dup = nd.value
     }
-    let info = FrameInfo { last_present: 0i64, last_mouse: 0i64, accumulated: 0u32, rects_coalesced: 0i32, protected: 0i32, pointer_x: 0i32, pointer_y: 0i32, pointer_visible: 0i32, meta_size: 0u32, shape_size: 0u32, pad: 0u32 }
-    let resource = PtrOut { value: 0u64 }
     let hr = ComCall.acquire_next_frame(com_slot(s.dup, 8u64), s.dup, timeout_ms, mut info, mut resource)
     if hr < 0i32 {
         if hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_ACCESS_DENIED {
@@ -431,6 +448,22 @@ pub fn dxgi_grab(mut s: DxgiSession, timeout_ms: u32, mut mapped: MappedSub) -> 
         if info.shape_size > 0u32 && info.shape_size <= s.shape_cap && s.shape_ptr != 0u64 {
             decode_shape(mut s, info.shape_size)
         }
+    }
+    1i32
+}
+
+/// Acquire one Desktop Duplication frame for the CPU path. Returns 1 when new pixels were mapped into mapped
+/// (caller converts then calls dxgi_end_frame), 0 on timeout/pointer-only/busy, negative on error.
+pub fn dxgi_grab(mut s: DxgiSession, timeout_ms: u32, mut mapped: MappedSub) -> i32 needs { ComCall, std.Unsafe } {
+    mapped.data = 0u64
+    mapped.row_pitch = 0u32
+    mapped.depth_pitch = 0u32
+    let info = FrameInfo { last_present: 0i64, last_mouse: 0i64, accumulated: 0u32, rects_coalesced: 0i32, protected: 0i32, pointer_x: 0i32, pointer_y: 0i32, pointer_visible: 0i32, meta_size: 0u32, shape_size: 0u32, pad: 0u32 }
+    let resource = PtrOut { value: 0u64 }
+    let st = dxgi_acquire(mut s, timeout_ms, mut info, mut resource)
+    if st != 1i32 {
+        if resource.value != 0u64 { com_release(resource.value) }
+        return st
     }
     let got = 0i32
     if info.last_present != 0i64 && info.accumulated > 0u32 && resource.value != 0u64 {
@@ -451,6 +484,46 @@ pub fn dxgi_grab(mut s: DxgiSession, timeout_ms: u32, mut mapped: MappedSub) -> 
     let _ = ComCall.release_frame(com_slot(s.dup, 14u64), s.dup)
     if resource.value != 0u64 { com_release(resource.value) }
     got
+}
+
+/// GPU path: keep the captured BGRA desktop in a persistent DEFAULT-usage texture (s.gpu_tex).
+/// Returns 1 when fresh pixels were copied, 2 when the previous GPU frame is still valid
+/// (timeout / transient duplication error, including access-lost recovery), 0 before the first
+/// frame, -1 when the GPU texture could not be created.
+pub fn dxgi_grab_gpu(mut s: DxgiSession, timeout_ms: u32) -> i32 needs { ComCall, std.Unsafe } {
+    if s.gpu_tex == 0u64 {
+        let td = TexDesc { width: s.width, height: s.height, mip_levels: 1u32, array_size: 1u32, format: 87u32, sample_count: 1u32, sample_quality: 0u32, usage: 0u32, bind_flags: 0x28u32, cpu_access: 0u32, misc: 0u32 }
+        let gt = PtrOut { value: 0u64 }
+        if ComCall.device_create_texture2d(com_slot(s.device, 5u64), s.device, mut td, 0u64, mut gt) < 0i32 || gt.value == 0u64 {
+            return -1i32
+        }
+        s.gpu_tex = gt.value
+        s.gpu_ready = false
+    }
+    let info = FrameInfo { last_present: 0i64, last_mouse: 0i64, accumulated: 0u32, rects_coalesced: 0i32, protected: 0i32, pointer_x: 0i32, pointer_y: 0i32, pointer_visible: 0i32, meta_size: 0u32, shape_size: 0u32, pad: 0u32 }
+    let resource = PtrOut { value: 0u64 }
+    let st = dxgi_acquire(mut s, timeout_ms, mut info, mut resource)
+    if st != 1i32 {
+        if resource.value != 0u64 { com_release(resource.value) }
+        if s.gpu_ready { return 2i32 }
+        return 0i32
+    }
+    let fresh = false
+    if info.last_present != 0i64 && info.accumulated > 0u32 && resource.value != 0u64 {
+        let tex = PtrOut { value: 0u64 }
+        let hrq = ComCall.query_interface(com_slot(resource.value, 0u64), resource.value, IID_ID3D11TEXTURE2D[0u64..16u64], mut tex)
+        if hrq >= 0i32 && tex.value != 0u64 {
+            let cp = ComCall.context_copy_resource(com_slot(s.context, 47u64), s.context, s.gpu_tex, tex.value)
+            com_release(tex.value)
+            if cp >= 0i32 {
+                s.gpu_ready = true
+                fresh = true
+            }
+        }
+    }
+    let _ = ComCall.release_frame(com_slot(s.dup, 14u64), s.dup)
+    if resource.value != 0u64 { com_release(resource.value) }
+    if fresh { 1i32 } else if s.gpu_ready { 2i32 } else { 0i32 }
 }
 
 pub fn dxgi_end_frame(mut s: DxgiSession) needs { ComCall, std.Unsafe } {

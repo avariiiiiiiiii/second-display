@@ -1,0 +1,324 @@
+namespace blood_host
+
+// GPU BGRA -> NV12 conversion via ID3D11VideoProcessor, mirroring host-native-rs gpu_convert.rs.
+// Keeps the tract in video memory: DXGI desktop texture -> VPP -> NV12 texture ring -> HEVC MFT.
+
+@derive(Copy)
+@repr(C)
+pub struct VpContentDesc {
+    pub input_format: u32,
+    pub in_num: u32,
+    pub in_den: u32,
+    pub input_w: u32,
+    pub input_h: u32,
+    pub out_num: u32,
+    pub out_den: u32,
+    pub output_w: u32,
+    pub output_h: u32,
+    pub usage: u32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct VpInputViewDesc {
+    pub fourcc: u32,
+    pub view_dimension: u32,
+    pub mip_slice: u32,
+    pub array_slice: u32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct VpOutputViewDesc {
+    pub view_dimension: u32,
+    pub mip_slice: u32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct VpStream {
+    pub enable: i32,
+    pub output_index: u32,
+    pub input_frame_or_field: u32,
+    pub past_frames: u32,
+    pub future_frames: u32,
+    pub pp_past_surfaces: u64,
+    pub input_surface: u64,
+    pub pp_future_surfaces: u64,
+    pub pp_past_surfaces_right: u64,
+    pub input_surface_right: u64,
+    pub pp_future_surfaces_right: u64,
+}
+
+pub shareable extern service VpCall {
+    @indirect fn qi(fp: u64, obj: u64, @ptr iid: [u8], mut out: PtrOut) -> i32;
+    @indirect fn release(fp: u64, obj: u64) -> i32;
+    @indirect fn create_texture2d(fp: u64, obj: u64, mut desc: TexDesc, sec: u64, mut out: PtrOut) -> i32;
+    @indirect fn create_enumerator(fp: u64, obj: u64, mut desc: VpContentDesc, mut out: PtrOut) -> i32;
+    @indirect fn create_processor(fp: u64, obj: u64, enumerator: u64, rate_index: u32, mut out: PtrOut) -> i32;
+    @indirect fn create_input_view(fp: u64, obj: u64, resource: u64, enumerator: u64, mut desc: VpInputViewDesc, mut out: PtrOut) -> i32;
+    @indirect fn create_output_view(fp: u64, obj: u64, resource: u64, enumerator: u64, mut desc: VpOutputViewDesc, mut out: PtrOut) -> i32;
+    @indirect fn set_output_color_space(fp: u64, obj: u64, proc: u64, @ptr cs: [u8]) -> ();
+    @indirect fn set_stream_color_space(fp: u64, obj: u64, proc: u64, stream: u32, @ptr cs: [u8]) -> ();
+    @indirect fn set_stream_frame_format(fp: u64, obj: u64, proc: u64, stream: u32, fmt: u32) -> ();
+    @indirect fn set_stream_source_rect(fp: u64, obj: u64, proc: u64, stream: u32, enable: i32, mut rect: RectI) -> ();
+    @indirect fn set_stream_dest_rect(fp: u64, obj: u64, proc: u64, stream: u32, enable: i32, mut rect: RectI) -> ();
+    @indirect fn vp_blt(fp: u64, obj: u64, proc: u64, out_view: u64, start_frame: u32, count: u32, mut streams: VpStream) -> i32;
+}
+
+// D3D11 interface IIDs (SDK d3d11.h / d3d11_4.h).
+pub const IID_ID3D11VIDEODEVICE: [u8; 16] = [0x5Bu8, 0x4D, 0xEC, 0x10, 0x5A, 0x97, 0x89, 0x46, 0xB9, 0xE4, 0xD0, 0xAA, 0xC3, 0x0F, 0xE3, 0x33]
+pub const IID_ID3D11VIDEOCONTEXT: [u8; 16] = [0x45u8, 0x1C, 0xF2, 0x61, 0x0E, 0x3C, 0x74, 0x4A, 0x9C, 0xEA, 0x67, 0x10, 0x0D, 0x9A, 0xD5, 0xE4]
+pub const IID_ID3D11MULTITHREAD: [u8; 16] = [0x00u8, 0x4E, 0x7E, 0x9B, 0x2C, 0x34, 0x06, 0x41, 0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0]
+
+pub const DXGI_FORMAT_NV12: u32 = 103u32
+pub const D3D11_BIND_RENDER_TARGET: u32 = 0x20u32
+pub const D3D11_USAGE_DEFAULT: u32 = 0u32
+pub const D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE: u32 = 0u32
+pub const D3D11_VIDEO_USAGE_OPTIMAL_SPEED: u32 = 1u32
+pub const D3D11_VPIV_DIMENSION_TEXTURE2D: u32 = 1u32
+pub const D3D11_VPOV_DIMENSION_TEXTURE2D: u32 = 1u32
+pub const GPU_RING: u32 = 8u32
+
+// D3D11_VIDEO_PROCESSOR_COLOR_SPACE bitfield:
+//   Usage:1 | RGB_Range:1 | YCbCr_Matrix:1 | YCbCr_xvYCC:1 | Nominal_Range:2 | Reserved:26
+// Input stream: full-range RGB (RGB_Range=0), BT.601 (YCbCr_Matrix=0).
+// Output: BT.601 matrix (YCbCr_Matrix=0), limited range 16..235 (Nominal_Range=1 -> bit 4).
+// Matches the CPU path in convert.blood (BT.601 limited range).
+pub fn vp_input_color_space() -> u32 { 0u32 }
+pub fn vp_output_color_space() -> u32 { 16u32 }
+
+fn cs_bytes(v: u32) -> [u8; 4] {
+    let b: [u8; 4] = [0u8; 4]
+    b[0] = (v & 0xFFu32).to_u8()
+    b[1] = ((v >> 8u32) & 0xFFu32).to_u8()
+    b[2] = ((v >> 16u32) & 0xFFu32).to_u8()
+    b[3] = ((v >> 24u32) & 0xFFu32).to_u8()
+    b
+}
+
+pub struct GpuConverter {
+    pub video_device: u64,
+    pub video_context: u64,
+    pub processor: u64,
+    pub enumerator: u64,
+    pub input_w: u32,
+    pub input_h: u32,
+    pub width: u32,
+    pub height: u32,
+    pub nv12: [u64; 8],
+    pub out_views: [u64; 8],
+    pub ring: u32,
+    pub desktop_view: u64,
+    pub desktop_raw: u64,
+    pub last_hr: i32,
+}
+
+pub struct GpuOpen {
+    pub conv: GpuConverter,
+    pub ok: bool,
+    pub stage: str,
+    pub hr: i32,
+}
+
+pub fn gpu_converter_empty() -> GpuConverter {
+    GpuConverter {
+        video_device: 0u64,
+        video_context: 0u64,
+        processor: 0u64,
+        enumerator: 0u64,
+        input_w: 0u32,
+        input_h: 0u32,
+        width: 0u32,
+        height: 0u32,
+        nv12: [0u64; 8],
+        out_views: [0u64; 8],
+        ring: 0u32,
+        desktop_view: 0u64,
+        desktop_raw: 0u64,
+        last_hr: 0i32,
+    }
+}
+
+fn vp_release(obj: u64) needs { VpCall, std.Unsafe } {
+    if obj != 0u64 {
+        let _ = VpCall.release(com_slot(obj, 2u64), obj)
+    }
+}
+
+pub fn gpu_converter_close(mut c: GpuConverter) needs { VpCall, std.Unsafe } {
+    if c.desktop_view != 0u64 { vp_release(c.desktop_view); c.desktop_view = 0u64 }
+    c.desktop_raw = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        if c.out_views[i] != 0u64 { vp_release(c.out_views[i]); c.out_views[i] = 0u64 }
+        if c.nv12[i] != 0u64 { vp_release(c.nv12[i]); c.nv12[i] = 0u64 }
+        i += 1u64
+    }
+    if c.processor != 0u64 { vp_release(c.processor); c.processor = 0u64 }
+    if c.enumerator != 0u64 { vp_release(c.enumerator); c.enumerator = 0u64 }
+    if c.video_context != 0u64 { vp_release(c.video_context); c.video_context = 0u64 }
+    if c.video_device != 0u64 { vp_release(c.video_device); c.video_device = 0u64 }
+}
+
+pub fn gpu_converter_new(device: u64, context: u64, input_w: u32, input_h: u32, width: u32, height: u32, fps: u32) -> GpuOpen needs { VpCall, std.Unsafe } {
+    let conv = gpu_converter_empty()
+    if device == 0u64 || context == 0u64 {
+        return GpuOpen { conv: conv, ok: false, stage: "device", hr: -1i32 }
+    }
+    let in_w = input_w & 0xFFFFFFFEu32
+    let in_h = input_h & 0xFFFFFFFEu32
+    let out_w = width & 0xFFFFFFFEu32
+    let out_h = height & 0xFFFFFFFEu32
+    if in_w == 0u32 || in_h == 0u32 || out_w == 0u32 || out_h == 0u32 {
+        return GpuOpen { conv: conv, ok: false, stage: "dimensions", hr: -1i32 }
+    }
+    conv.input_w = in_w
+    conv.input_h = in_h
+    conv.width = out_w
+    conv.height = out_h
+    let frame_rate = if fps > 0u32 { fps } else { 30u32 }
+    let vd_out = PtrOut { value: 0u64 }
+    let hr_vd = VpCall.qi(com_slot(device, 0u64), device, IID_ID3D11VIDEODEVICE[0u64..16u64], mut vd_out)
+    if hr_vd < 0i32 || vd_out.value == 0u64 {
+        return GpuOpen { conv: conv, ok: false, stage: "QI(ID3D11VideoDevice)", hr: hr_vd }
+    }
+    conv.video_device = vd_out.value
+    let vc_out = PtrOut { value: 0u64 }
+    let hr_vc = VpCall.qi(com_slot(context, 0u64), context, IID_ID3D11VIDEOCONTEXT[0u64..16u64], mut vc_out)
+    if hr_vc < 0i32 || vc_out.value == 0u64 {
+        gpu_converter_close(mut conv)
+        return GpuOpen { conv: conv, ok: false, stage: "QI(ID3D11VideoContext)", hr: hr_vc }
+    }
+    conv.video_context = vc_out.value
+    let content = VpContentDesc {
+        input_format: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+        in_num: frame_rate,
+        in_den: 1u32,
+        input_w: in_w,
+        input_h: in_h,
+        out_num: frame_rate,
+        out_den: 1u32,
+        output_w: out_w,
+        output_h: out_h,
+        usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+    }
+    let en_out = PtrOut { value: 0u64 }
+    let hr_en = VpCall.create_enumerator(com_slot(conv.video_device, 10u64), conv.video_device, mut content, mut en_out)
+    if hr_en < 0i32 || en_out.value == 0u64 {
+        gpu_converter_close(mut conv)
+        return GpuOpen { conv: conv, ok: false, stage: "CreateVideoProcessorEnumerator", hr: hr_en }
+    }
+    conv.enumerator = en_out.value
+    let proc_out = PtrOut { value: 0u64 }
+    let hr_pr = VpCall.create_processor(com_slot(conv.video_device, 4u64), conv.video_device, conv.enumerator, 0u32, mut proc_out)
+    if hr_pr < 0i32 || proc_out.value == 0u64 {
+        gpu_converter_close(mut conv)
+        return GpuOpen { conv: conv, ok: false, stage: "CreateVideoProcessor", hr: hr_pr }
+    }
+    conv.processor = proc_out.value
+    let in_cs = cs_bytes(vp_input_color_space())
+    let out_cs = cs_bytes(vp_output_color_space())
+    VpCall.set_stream_color_space(com_slot(conv.video_context, 28u64), conv.video_context, conv.processor, 0u32, in_cs[0u64..4u64])
+    VpCall.set_output_color_space(com_slot(conv.video_context, 15u64), conv.video_context, conv.processor, out_cs[0u64..4u64])
+    VpCall.set_stream_frame_format(com_slot(conv.video_context, 27u64), conv.video_context, conv.processor, 0u32, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE)
+    let i: u32 = 0u32
+    while i < GPU_RING {
+        let td = TexDesc {
+            width: out_w,
+            height: out_h,
+            mip_levels: 1u32,
+            array_size: 1u32,
+            format: DXGI_FORMAT_NV12,
+            sample_count: 1u32,
+            sample_quality: 0u32,
+            usage: D3D11_USAGE_DEFAULT,
+            bind_flags: D3D11_BIND_RENDER_TARGET,
+            cpu_access: 0u32,
+            misc: 0u32,
+        }
+        let tex_out = PtrOut { value: 0u64 }
+        let hr_t = VpCall.create_texture2d(com_slot(device, 5u64), device, mut td, 0u64, mut tex_out)
+        if hr_t < 0i32 || tex_out.value == 0u64 {
+            gpu_converter_close(mut conv)
+            return GpuOpen { conv: conv, ok: false, stage: "CreateTexture2D(NV12)", hr: hr_t }
+        }
+        let idx = i.to_u64()
+        conv.nv12[idx] = tex_out.value
+        let od = VpOutputViewDesc { view_dimension: D3D11_VPOV_DIMENSION_TEXTURE2D, mip_slice: 0u32 }
+        let view_out = PtrOut { value: 0u64 }
+        let hr_v = VpCall.create_output_view(com_slot(conv.video_device, 9u64), conv.video_device, tex_out.value, conv.enumerator, mut od, mut view_out)
+        if hr_v < 0i32 || view_out.value == 0u64 {
+            gpu_converter_close(mut conv)
+            return GpuOpen { conv: conv, ok: false, stage: "CreateVideoProcessorOutputView", hr: hr_v }
+        }
+        conv.out_views[idx] = view_out.value
+        i += 1u32
+    }
+    GpuOpen { conv: conv, ok: true, stage: "ok", hr: 0i32 }
+}
+
+/// Convert one BGRA desktop texture into the next NV12 ring texture. Returns the NV12 texture
+/// handle (0 on failure; conv.last_hr holds the failing HRESULT).
+pub fn gpu_convert(mut c: GpuConverter, desktop_tex: u64) -> u64 needs { VpCall, std.Unsafe } {
+    if c.processor == 0u64 || c.video_device == 0u64 || c.video_context == 0u64 || c.enumerator == 0u64 || desktop_tex == 0u64 {
+        c.last_hr = -1i32
+        return 0u64
+    }
+    if c.desktop_view == 0u64 || c.desktop_raw != desktop_tex {
+        if c.desktop_view != 0u64 {
+            vp_release(c.desktop_view)
+            c.desktop_view = 0u64
+        }
+        let id = VpInputViewDesc { fourcc: 0u32, view_dimension: D3D11_VPIV_DIMENSION_TEXTURE2D, mip_slice: 0u32, array_slice: 0u32 }
+        let iv_out = PtrOut { value: 0u64 }
+        let hr_i = VpCall.create_input_view(com_slot(c.video_device, 8u64), c.video_device, desktop_tex, c.enumerator, mut id, mut iv_out)
+        if hr_i < 0i32 || iv_out.value == 0u64 {
+            c.last_hr = hr_i
+            return 0u64
+        }
+        c.desktop_view = iv_out.value
+        c.desktop_raw = desktop_tex
+    }
+    let slot = (c.ring % GPU_RING).to_u64()
+    c.ring = (c.ring + 1u32) % GPU_RING
+    if c.nv12[slot] == 0u64 || c.out_views[slot] == 0u64 {
+        c.last_hr = -1i32
+        return 0u64
+    }
+    let src_rect = RectI { left: 0i32, top: 0i32, right: c.input_w.to_i32(), bottom: c.input_h.to_i32() }
+    let dst_rect = RectI { left: 0i32, top: 0i32, right: c.width.to_i32(), bottom: c.height.to_i32() }
+    VpCall.set_stream_source_rect(com_slot(c.video_context, 30u64), c.video_context, c.processor, 0u32, 1i32, mut src_rect)
+    VpCall.set_stream_dest_rect(com_slot(c.video_context, 31u64), c.video_context, c.processor, 0u32, 1i32, mut dst_rect)
+    let stream = VpStream {
+        enable: 1i32,
+        output_index: 0u32,
+        input_frame_or_field: 0u32,
+        past_frames: 0u32,
+        future_frames: 0u32,
+        pp_past_surfaces: 0u64,
+        input_surface: c.desktop_view,
+        pp_future_surfaces: 0u64,
+        pp_past_surfaces_right: 0u64,
+        input_surface_right: 0u64,
+        pp_future_surfaces_right: 0u64,
+    }
+    let out_view = c.out_views[slot]
+    let hr = VpCall.vp_blt(com_slot(c.video_context, 53u64), c.video_context, c.processor, out_view, 0u32, 1u32, mut stream)
+    c.last_hr = hr
+    if hr < 0i32 { return 0u64 }
+    c.nv12[slot]
+}
+
+test "gpu vpp descriptors are C ABI and BT.601 limited range" {
+    assert std.mem.size_of<VpContentDesc>() == 40u64
+    assert std.mem.size_of<VpInputViewDesc>() == 16u64
+    assert std.mem.size_of<VpOutputViewDesc>() == 8u64
+    assert std.mem.size_of<VpStream>() == 72u64
+    assert vp_input_color_space() == 0u32
+    assert vp_output_color_space() == 16u32
+    let cs = cs_bytes(vp_output_color_space())
+    assert cs[0u64] == 16u8 && cs[1u64] == 0u8 && cs[2u64] == 0u8 && cs[3u64] == 0u8
+    assert IID_ID3D11VIDEODEVICE[0u64] == 0x5Bu8
+    assert DXGI_FORMAT_NV12 == 103u32
+}

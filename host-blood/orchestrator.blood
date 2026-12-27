@@ -26,6 +26,10 @@ pub struct Ctl {
     pub tray_cmd: u32,
     pub rebuilds: u64,
     pub kf_forced: u64,
+    pub gpu_active: u32,
+    pub gpu_fallback: u32,
+    pub gpu_frames: u64,
+    pub vpp_err: u64,
 }
 
 pub struct PingArgs {
@@ -198,23 +202,24 @@ fn scale_bgra(src: [u8], sw: i32, sh: i32, dw: i32, dh: i32) -> Vec<u8> {
     dst
 }
 
-fn open_encoder_retry(enc_w: u32, enc_h: u32, fps: u32, bitrate: u32) -> HevcOpen needs { Mf, MfCall, std.Unsafe, std.sys.Clock } {
-    let last = hevc_open(enc_w, enc_h, fps, bitrate)
+fn open_encoder_retry(enc_w: u32, enc_h: u32, fps: u32, bitrate: u32, d3d_device: u64) -> HevcOpen needs { Mf, MfCall, std.Unsafe, std.sys.Clock } {
+    let last = hevc_open_ex(enc_w, enc_h, fps, bitrate, d3d_device)
     if last.enc.is_some() { return last }
     let attempt: u32 = 0u32
     while attempt < 4u32 {
         attempt += 1u32
         sleep_ns(200_000_000i64)
-        let o = hevc_open(enc_w, enc_h, fps, bitrate)
+        let o = hevc_open_ex(enc_w, enc_h, fps, bitrate, d3d_device)
         if o.enc.is_some() { return o }
     }
     last
 }
 
-/// Live capture -> BGRA->NV12 -> HEVC -> VIDEO/CURSOR packets. Runs on the session thread.
+/// Live capture -> GPU VPP zero-copy (default) or CPU BGRA->NV12 (--cpu / fallback) -> HEVC
+/// -> VIDEO/CURSOR packets. Runs on the session thread.
 /// max_secs == 0: until stop flag; otherwise bounded by wall clock seconds.
 /// Recreates the encoder on fault/stall/periodic keyframe fallback; the first frame is an IDR.
-fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, enc_w: u32, enc_h: u32, fps: u32, bitrate: u32, max_secs: u64, tray_hwnd: u64) needs { Dxgi, ComCall, K32, User32, Mf, MfCall, Ws2, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, enc_w: u32, enc_h: u32, fps: u32, bitrate: u32, max_secs: u64, tray_hwnd: u64, force_cpu: bool) needs { Dxgi, ComCall, VpCall, K32, User32, Mf, MfCall, Ws2, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let start_ms = K32.get_tick_count64()
     let target = pick_capture_target()
     let cap_opt = dxgi_open(target)
@@ -226,20 +231,56 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
         },
     }
     Shared.with_mutex(state, { c => { c.cap_w = cap.width; c.cap_h = cap.height; c.origin_x = cap.origin_x; c.origin_y = cap.origin_y } })
-    let o = open_encoder_retry(enc_w, enc_h, fps, bitrate)
+    // GPU zero-copy path: VPP converter on the same D3D11 device as DXGI capture.
+    let gpu_on = !force_cpu
+    let has_conv = false
+    let conv = gpu_converter_empty()
+    let gpu_fallback = 0u32
+    if gpu_on {
+        let vp = gpu_converter_new(cap.device, cap.context, cap.width, cap.height, enc_w, enc_h, fps)
+        let vp_ok = vp.ok
+        let vp_stage = vp.stage
+        let vp_hr = vp.hr
+        conv = vp.conv
+        if vp_ok {
+            has_conv = true
+            log_line("GPU VPP: BGRA ${cap.width}x${cap.height}->NV12 ${enc_w}x${enc_h} BT.601 limited")
+        } else {
+            log_line("GPU VPP init failed stage=${vp_stage} hr=${vp_hr}; falling back to CPU")
+            gpu_on = false
+            gpu_fallback = 1u32
+        }
+    }
+    let o = open_encoder_retry(enc_w, enc_h, fps, bitrate, if gpu_on && has_conv { cap.device } else { 0u64 })
+    if gpu_on && o.enc.is_none() {
+        let os = o.stage
+        let ohr = o.hr
+        log_line("GPU encoder open failed stage=${os} hr=${ohr}; falling back to CPU")
+        if has_conv { gpu_converter_close(mut conv); has_conv = false }
+        gpu_on = false
+        gpu_fallback = 1u32
+        o = open_encoder_retry(enc_w, enc_h, fps, bitrate, 0u64)
+    }
     let enc = match o.enc {
         Option.Some(e) => e,
         Option.None => {
             Shared.with_mutex(state, { c => { c.enc_fault = 1u32; c.enc_hr = o.hr } })
+            if has_conv { gpu_converter_close(mut conv) }
             let cap_close = cap
             dxgi_close(mut cap_close)
             return
         },
     }
+    Shared.with_mutex(state, { c => {
+        c.gpu_active = if gpu_on && has_conv { 1u32 } else { 0u32 }
+        c.gpu_fallback = gpu_fallback
+    } })
     let cap2 = cap
     let enc2 = enc
     let last_nv12: Vec<u8> = Vec.new()
+    let last_tex: u64 = 0u64
     let have_frame = false
+    let force_reopen = false
     let last_cv = false
     let last_cx: i32 = -99999i32
     let last_cy: i32 = -99999i32
@@ -274,12 +315,42 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
             break
         }
         let loop_t0 = K32.get_tick_count64()
-        let mapped = MappedSub { data: 0u64, row_pitch: 0u32, depth_pitch: 0u32 }
-        let st = dxgi_grab(mut cap2, 8u32, mut mapped)
-        if st == 1i32 && mapped.data != 0u64 {
-            last_nv12 = bgra_to_nv12_ptr(mapped.data, mapped.row_pitch.to_u64(), enc_w.to_u64(), enc_h.to_u64())
-            have_frame = true
-            dxgi_end_frame(mut cap2)
+        if gpu_on {
+            let gs = dxgi_grab_gpu(mut cap2, 8u32)
+            if gs < 0i32 {
+                Shared.with_mutex(state, { c => { c.gpu_fallback = 1u32; c.gpu_active = 0u32; c.vpp_err += 1u64 } })
+                log_line("GPU capture texture failed gs=${gs}; falling back to CPU")
+                if has_conv { gpu_converter_close(mut conv); has_conv = false }
+                gpu_on = false
+                gpu_fallback = 1u32
+                force_reopen = true
+                have_frame = false
+                last_tex = 0u64
+            } else if gs == 1i32 || gs == 2i32 {
+                let nvtex = gpu_convert(mut conv, cap2.gpu_tex)
+                if nvtex != 0u64 {
+                    last_tex = nvtex
+                    have_frame = true
+                } else {
+                    let vhr = conv.last_hr
+                    Shared.with_mutex(state, { c => { c.gpu_fallback = 1u32; c.gpu_active = 0u32; c.vpp_err += 1u64 } })
+                    log_line("VPP convert failed hr=${vhr}; falling back to CPU")
+                    if has_conv { gpu_converter_close(mut conv); has_conv = false }
+                    gpu_on = false
+                    gpu_fallback = 1u32
+                    force_reopen = true
+                    have_frame = false
+                    last_tex = 0u64
+                }
+            }
+        } else {
+            let mapped = MappedSub { data: 0u64, row_pitch: 0u32, depth_pitch: 0u32 }
+            let st = dxgi_grab(mut cap2, 8u32, mut mapped)
+            if st == 1i32 && mapped.data != 0u64 {
+                last_nv12 = bgra_to_nv12_ptr(mapped.data, mapped.row_pitch.to_u64(), enc_w.to_u64(), enc_h.to_u64())
+                have_frame = true
+                dxgi_end_frame(mut cap2)
+            }
         }
         let cv = cap2.cur_visible
         let cx = cap2.cur_x
@@ -322,13 +393,14 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
             sent_cursor_any = true
             cap2.cur_dirty = false
         }
-        if have_frame {
+        if have_frame || force_reopen {
             let now = K32.get_tick_count64()
             let recreate = false
+            if force_reopen { recreate = true }
             if enc2.faulted { recreate = true }
             if awaiting_output && now - last_submit_ms >= stall_ms { recreate = true }
             if kf_pending && now - kf_req_ms >= kf_timeout_ms { recreate = true }
-            if !kf_pending && now - last_kf_ms >= kf_interval_ms {
+            if have_frame && !kf_pending && now - last_kf_ms >= kf_interval_ms {
                 if force_supported {
                     let okf = hevc_force_keyframe(enc2)
                     if okf {
@@ -346,7 +418,20 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
             if recreate {
                 let prev_hr = enc2.fail_hr
                 hevc_close(mut enc2)
-                let ro = open_encoder_retry(enc_w, enc_h, fps, bitrate)
+                let use_d3d = if gpu_on && has_conv { cap2.device } else { 0u64 }
+                let ro = open_encoder_retry(enc_w, enc_h, fps, bitrate, use_d3d)
+                if ro.enc.is_none() && gpu_on && has_conv {
+                    let rs = ro.stage
+                    let rhr = ro.hr
+                    log_line("GPU encoder reopen failed stage=${rs} hr=${rhr}; falling back to CPU")
+                    if has_conv { gpu_converter_close(mut conv); has_conv = false }
+                    gpu_on = false
+                    gpu_fallback = 1u32
+                    have_frame = false
+                    last_tex = 0u64
+                    Shared.with_mutex(state, { c => { c.gpu_fallback = 1u32; c.gpu_active = 0u32; c.vpp_err += 1u64 } })
+                    ro = open_encoder_retry(enc_w, enc_h, fps, bitrate, 0u64)
+                }
                 match ro.enc {
                     Option.Some(ne) => {
                         enc2 = ne
@@ -357,8 +442,9 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
                         force_supported = true
                         awaiting_output = false
                         last_submit_ms = n2
+                        force_reopen = false
                         let rb = Shared.with_mutex(state, { c => { c.rebuilds += 1u64; c.rebuilds } })
-                        log_line("encoder recreated rebuild=${rb} prev_hr=${prev_hr}")
+                        log_line("encoder recreated rebuild=${rb} prev_hr=${prev_hr} gpu=${gpu_on && has_conv}")
                     },
                     Option.None => {
                         Shared.with_mutex(state, { c => { c.enc_fault = 1u32; c.enc_hr = ro.hr } })
@@ -366,9 +452,14 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
                     },
                 }
             }
-            if !enc2.faulted {
+            if have_frame && !enc2.faulted {
                 let pts = std.time.wall_ns() / 1000i64
-                hevc_submit_frame(mut enc2, last_nv12.view_of(), pts)
+                if gpu_on && has_conv && last_tex != 0u64 {
+                    hevc_submit_texture(mut enc2, last_tex, pts)
+                    Shared.with_mutex(state, { c => { c.gpu_frames += 1u64 } })
+                } else {
+                    hevc_submit_frame(mut enc2, last_nv12.view_of(), pts)
+                }
                 last_submit_ms = K32.get_tick_count64()
                 awaiting_output = true
                 let frames = hevc_pump(mut enc2)
@@ -404,7 +495,9 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
         let hr = enc2.fail_hr
         Shared.with_mutex(state, { c => { c.enc_fault = 1u32; c.enc_hr = hr } })
     }
+    Shared.with_mutex(state, { c => { c.gpu_active = if gpu_on && has_conv { 1u32 } else { 0u32 } } })
     hevc_close(mut enc2)
+    if has_conv { gpu_converter_close(mut conv) }
     dxgi_close(mut cap2)
 }
 
@@ -426,6 +519,10 @@ pub struct SessionResult {
     pub tray_cmd: u32,
     pub rebuilds: u64,
     pub kf_forced: u64,
+    pub gpu_active: u32,
+    pub gpu_fallback: u32,
+    pub gpu_frames: u64,
+    pub vpp_err: u64,
 }
 
 fn pick_capture_dims() -> (u32, u32, bool) needs { Dxgi, ComCall, K32, User32, std.Unsafe } {
@@ -444,10 +541,10 @@ fn pick_capture_dims() -> (u32, u32, bool) needs { Dxgi, ComCall, K32, User32, s
 }
 
 fn empty_session(ok: bool, w: u32, h: u32) -> SessionResult {
-    SessionResult { connected: ok, streamed: false, width: w, height: h, cap_w: 0u32, cap_h: 0u32, frames: 0u64, bytes: 0u64, keyframes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, enc_hr: 0i32, tray_cmd: 0u32, rebuilds: 0u64, kf_forced: 0u64 }
+    SessionResult { connected: ok, streamed: false, width: w, height: h, cap_w: 0u32, cap_h: 0u32, frames: 0u64, bytes: 0u64, keyframes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, enc_hr: 0i32, tray_cmd: 0u32, rebuilds: 0u64, kf_forced: 0u64, gpu_active: 0u32, gpu_fallback: 0u32, gpu_frames: 0u64, vpp_err: 0u64 }
 }
 
-fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64, opts: Options) -> SessionResult needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
+fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64, opts: Options) -> SessionResult needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, VpCall, Mf, MfCall, TrayApi, std.Unsafe } {
     let hello = read_hello(client)
     if !hello.ok {
         return empty_session(false, 0u32, 0u32)
@@ -461,7 +558,7 @@ fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64, opts: Options) 
     let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return empty_session(false, enc_w, enc_h) }
     log_line("Client connected, READY ${enc_w}x${enc_h}@${fps} client=${hello.width}x${hello.height}@${hello.refresh} stream=${can_stream}")
     let raw = std.os.with_win32_socket<u64>(client.borrow(), { h: u64 => h }) ?? 0u64
-    let state = Shared.new_mutex(Ctl { stop: 0u32, frames: 0u64, bytes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, keyframes: 0u64, enc_hr: 0i32, cap_w: 0u32, cap_h: 0u32, origin_x: 0i32, origin_y: 0i32, tray_cmd: 0u32, rebuilds: 0u64, kf_forced: 0u64 })
+    let state = Shared.new_mutex(Ctl { stop: 0u32, frames: 0u64, bytes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, keyframes: 0u64, enc_hr: 0i32, cap_w: 0u32, cap_h: 0u32, origin_x: 0i32, origin_y: 0i32, tray_cmd: 0u32, rebuilds: 0u64, kf_forced: 0u64, gpu_active: 0u32, gpu_fallback: 0u32, gpu_frames: 0u64, vpp_err: 0u64 })
     let ping_state = Shared.share(state)
     let ping_lock = Shared.new_mutex(0u32)
     let stream_lock = Shared.share(ping_lock)
@@ -495,7 +592,7 @@ fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64, opts: Options) 
         },
     }
     if can_stream {
-        stream_loop(raw, state, stream_lock, enc_w, enc_h, fps, opts.bitrate_mbps * 1_000_000u32, run_secs, tray_hwnd)
+        stream_loop(raw, state, stream_lock, enc_w, enc_h, fps, opts.bitrate_mbps * 1_000_000u32, run_secs, tray_hwnd, opts.force_cpu)
     } else if run_secs == 0u64 {
         while !stop_requested(state) {
             let tcmd = tray_poll(tray_hwnd)
@@ -534,20 +631,24 @@ fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64, opts: Options) 
         tray_cmd: c.tray_cmd,
         rebuilds: c.rebuilds,
         kf_forced: c.kf_forced,
+        gpu_active: c.gpu_active,
+        gpu_fallback: c.gpu_fallback,
+        gpu_frames: c.gpu_frames,
+        vpp_err: c.vpp_err,
     } })
     Shared.release_mutex(move stream_lock)
     Shared.release_mutex(move state)
-    log_line("Client disconnected frames=${res.frames} bytes=${res.bytes} keyframes=${res.keyframes} rebuilds=${res.rebuilds} kf_forced=${res.kf_forced} cursors=${res.cursors} pings=${res.pings} enc_fault=${res.enc_fault} cap_err=${res.cap_err} enc_hr=${res.enc_hr}")
+    log_line("Client disconnected frames=${res.frames} bytes=${res.bytes} keyframes=${res.keyframes} rebuilds=${res.rebuilds} kf_forced=${res.kf_forced} cursors=${res.cursors} pings=${res.pings} enc_fault=${res.enc_fault} cap_err=${res.cap_err} enc_hr=${res.enc_hr} gpu=${res.gpu_active} gpu_frames=${res.gpu_frames} gpu_fallback=${res.gpu_fallback} vpp_err=${res.vpp_err}")
     res
 }
 
-fn serve_client(client: std.os.Fd, opts: Options) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
+fn serve_client(client: std.os.Fd, opts: Options) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, VpCall, Mf, MfCall, TrayApi, std.Unsafe } {
     let r = session_run(client, 0u64, 0u64, opts)
     r.connected
 }
 
 /// --listen-stream-test SECS: accept one local client, stream live desktop video+cursor, report stats.
-pub fn run_stream_test(secs: u64, opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } fails { std.sys.IoError } {
+pub fn run_stream_test(secs: u64, opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, VpCall, Mf, MfCall, TrayApi, std.Unsafe } fails { std.sys.IoError } {
     let listener = serve_listener(0u16)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
@@ -555,11 +656,11 @@ pub fn run_stream_test(secs: u64, opts: Options) -> u8 needs { std.sys.Stdio, st
     let client = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move client)
     let r = session_run(client, secs, 0u64, opts)
-    std.sys.Stdio.write_out("STREAM-TEST connected=${r.connected} streamed=${r.streamed} enc=${r.width}x${r.height} cap=${r.cap_w}x${r.cap_h} frames=${r.frames} bytes=${r.bytes} keyframes=${r.keyframes} rebuilds=${r.rebuilds} kf_forced=${r.kf_forced} cursors=${r.cursors} pings=${r.pings} enc_fault=${r.enc_fault} cap_err=${r.cap_err} enc_hr=${r.enc_hr}\n")?
+    std.sys.Stdio.write_out("STREAM-TEST connected=${r.connected} streamed=${r.streamed} enc=${r.width}x${r.height} cap=${r.cap_w}x${r.cap_h} frames=${r.frames} bytes=${r.bytes} keyframes=${r.keyframes} rebuilds=${r.rebuilds} kf_forced=${r.kf_forced} cursors=${r.cursors} pings=${r.pings} enc_fault=${r.enc_fault} cap_err=${r.cap_err} enc_hr=${r.enc_hr} gpu=${r.gpu_active} gpu_frames=${r.gpu_frames} gpu_fallback=${r.gpu_fallback} vpp_err=${r.vpp_err}\n")?
     if r.connected && r.cap_err == 0u32 && r.enc_fault == 0u32 && r.frames > 0u64 { 0u8 } else { 1u8 }
 }
 
-pub fn auto_run(opts: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, VddApi, TrayApi, TraySym, std.Unsafe } fails { std.sys.IoError } {
+pub fn auto_run(opts: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, VpCall, Mf, MfCall, VddApi, TrayApi, TraySym, std.Unsafe } fails { std.sys.IoError } {
     let listener = serve_listener(0u16)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }

@@ -14,7 +14,7 @@ Package {
             "EnumDisplayDevicesA", "IsUserAnAdmin", "ShellExecuteA", "wsprintfA",
             "GetStdHandle", "SetConsoleCtrlHandler", "SendInput", "MessageBoxA", "GetSystemMetrics", "send", "recv", "shutdown", "CreateDXGIFactory1", "D3D11CreateDevice", "@indirect",
             "MFStartup", "MFShutdown", "MFTEnumEx", "MFCreateMediaType", "MFCreateMemoryBuffer",
-            "MFCreateSample", "CoTaskMemFree", "RtlMoveMemory",
+            "MFCreateSample", "MFCreateDXGIDeviceManager", "MFCreateDXGISurfaceBuffer", "CoTaskMemFree", "RtlMoveMemory",
             "ChangeDisplaySettingsExA", "GetCursorInfo",
             "GlobalAlloc", "GlobalFree",
             "RegisterClassA", "CreateWindowExA", "DefWindowProcA", "GetMessageA", "TranslateMessage",

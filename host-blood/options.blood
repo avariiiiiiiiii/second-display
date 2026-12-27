@@ -6,10 +6,11 @@ pub struct Options {
     pub max_fps: u32,
     pub target_fps: u32,
     pub bitrate_mbps: u32,
+    pub force_cpu: bool,
 }
 
 pub fn default_options() -> Options {
-    Options { adaptive: true, max_fps: 30u32, target_fps: 30u32, bitrate_mbps: 12u32 }
+    Options { adaptive: true, max_fps: 30u32, target_fps: 30u32, bitrate_mbps: 12u32, force_cpu: false }
 }
 
 fn parse_u32_arg(s: str) -> u32 {
@@ -60,6 +61,12 @@ pub fn parse_options_list(args: Vec<str>) -> Options {
         },
         .None => { o.bitrate_mbps = 12u32 },
     }
+    // --cpu forces the CPU BGRA->NV12 path; GPU zero-copy is the default.
+    let ci: u64 = 0u64
+    while ci < args.len() {
+        if args[ci] == "--cpu" { o.force_cpu = true }
+        ci += 1u64
+    }
     o
 }
 
@@ -91,6 +98,7 @@ test "options defaults are safe 30fps adaptive 12mbps" {
     assert o.max_fps == 30u32
     assert o.target_fps == 30u32
     assert o.bitrate_mbps == 12u32
+    assert !o.force_cpu
 }
 
 test "options --fps fixed and --bitrate clamp" {
@@ -134,4 +142,15 @@ test "options --fps auto and adaptive pick_fps" {
     assert !f.adaptive
     assert pick_fps(f, 24u32) == 50u32
     let _ = fixed
+}
+
+test "options --cpu selects cpu path" {
+    let a: Vec<str> = Vec.new()
+    a.push("--cpu")
+    let o = parse_options_list(a)
+    assert o.force_cpu
+    assert o.adaptive
+    let b: Vec<str> = Vec.new()
+    let o2 = parse_options_list(b)
+    assert !o2.force_cpu
 }

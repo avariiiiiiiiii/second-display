@@ -34,6 +34,8 @@ pub shareable extern service Mf {
     fn create_media_type(mut out: PtrOut) -> i32 = "MFCreateMediaType";
     fn create_memory_buffer(cap: u32, mut out: PtrOut) -> i32 = "MFCreateMemoryBuffer";
     fn create_sample(mut out: PtrOut) -> i32 = "MFCreateSample";
+    fn create_dxgi_device_manager(mut token: U32Out, mut out: PtrOut) -> i32 = "MFCreateDXGIDeviceManager";
+    fn create_dxgi_surface_buffer(@ptr iid: [u8], surface: u64, subresource: u32, bottom_up: i32, mut out: PtrOut) -> i32 = "MFCreateDXGISurfaceBuffer";
     fn co_task_mem_free(p: u64) = "CoTaskMemFree";
     fn rtl_copy_to_ptr(dst: u64, @ptr src: [u8], len: u64) = "RtlMoveMemory";
     fn rtl_copy_from_ptr(@ptr mut dst: [u8], src: u64, len: u64) = "RtlMoveMemory";
@@ -65,6 +67,9 @@ pub shareable extern service MfCall {
     @indirect fn buffer_unlock(fp: u64, obj: u64) -> i32;
     @indirect fn buffer_set_len(fp: u64, obj: u64, len: u32) -> i32;
     @indirect fn codec_set_u32(fp: u64, obj: u64, @ptr api: [u8], @ptr var: [u8]) -> i32;
+    @indirect fn reset_device(fp: u64, obj: u64, device: u64, token: u32) -> i32;
+    @indirect fn get_contiguous_length(fp: u64, obj: u64, mut len: U32Out) -> i32;
+    @indirect fn shutdown_mft(fp: u64, obj: u64) -> i32;
 }
 
 // GUIDs as little-endian byte layouts.
@@ -83,6 +88,8 @@ pub const MF_MT_FRAME_RATE: [u8; 16] = [0xE8u8, 0xA2, 0x59, 0xC4, 0x2C, 0x3D, 0x
 pub const MF_MT_PIXEL_ASPECT_RATIO: [u8; 16] = [0x1Eu8, 0x6A, 0x37, 0xC6, 0x0A, 0x8D, 0x27, 0x40, 0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6]
 pub const IID_IMF_TRANSFORM: [u8; 16] = [0x21u8, 0xC1, 0x94, 0xBF, 0x05, 0x5B, 0x6F, 0x4E, 0x80, 0x00, 0xBA, 0x59, 0x89, 0x61, 0x41, 0x4D]
 pub const IID_IMF_MEDIA_EVENT_GENERATOR: [u8; 16] = [0x52u8, 0xBD, 0xD0, 0x2C, 0xD5, 0xBC, 0x89, 0x4B, 0xB6, 0x2C, 0xEA, 0xDC, 0x0C, 0x03, 0x1E, 0x7D]
+pub const IID_IMF_SHUTDOWN: [u8; 16] = [0xA4u8, 0x2E, 0xEC, 0x97, 0x42, 0x0E, 0x37, 0x49, 0x97, 0xAC, 0x9D, 0x6D, 0x32, 0x88, 0x24, 0xE1]
+pub const IID_IMF2DBUFFER: [u8; 16] = [0xF9u8, 0xD5, 0xC9, 0x7D, 0xD9, 0x9E, 0xEC, 0x44, 0x9B, 0xBF, 0x06, 0x00, 0xBB, 0x58, 0x9F, 0xBB]
 pub const IID_ICODEC_API: [u8; 16] = [0xC7u8, 0xB4, 0x1D, 0x90, 0xCE, 0x31, 0xA2, 0x41, 0x85, 0xDC, 0x8F, 0xA0, 0xBF, 0x41, 0xB8, 0xDA]
 pub const CODECAPI_AVENCMPVGOPSIZE: [u8; 16] = [0x26u8, 0x1B, 0xF3, 0x95, 0xA4, 0x95, 0xAA, 0x41, 0x93, 0x03, 0x24, 0x6A, 0x7F, 0xC6, 0xEE, 0xF1]
 pub const CODECAPI_AVENCVIDEOFORCEKEYFRAME: [u8; 16] = [0x98u8, 0x1B, 0x8C, 0x39, 0x53, 0x83, 0x5A, 0x47, 0x9E, 0xF2, 0x8F, 0x26, 0x5D, 0x26, 0x03, 0x45]
@@ -96,6 +103,7 @@ pub const MFT_MESSAGE_END_STREAMING: u32 = 0x10000001u32
 pub const MFT_MESSAGE_END_OF_STREAM: u32 = 0x10000002u32
 pub const MFT_MESSAGE_START_OF_STREAM: u32 = 0x10000003u32
 pub const MFT_MESSAGE_FLUSH: u32 = 0u32
+pub const MFT_MESSAGE_SET_D3D_MANAGER: u32 = 2u32
 pub const METRANSFORM_NEED_INPUT: u32 = 601u32
 pub const METRANSFORM_HAVE_OUTPUT: u32 = 602u32
 pub const MFVIDEO_INTERLACE_PROGRESSIVE: u32 = 2u32
@@ -136,6 +144,8 @@ pub struct HevcEncoder {
     pub transform: u64,
     pub event_gen: u64,
     pub codec_api: u64,
+    pub d3d_manager: u64,
+    pub gpu_input: bool,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -146,6 +156,8 @@ pub struct HevcEncoder {
     pub has_pending: bool,
     pub pending: Vec<u8>,
     pub pending_pts: i64,
+    pub pending_tex: u64,
+    pub pending_is_tex: bool,
     pub faulted: bool,
     pub out_count: u64,
     pub out_bytes: u64,
@@ -170,6 +182,19 @@ pub fn variant_u32_bytes(v: u32) -> [u8; 24] {
 }
 
 pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen needs { Mf, MfCall, std.Unsafe } {
+    hevc_open_ex(width, height, fps, bitrate, 0u64)
+}
+
+fn release_d3d_manager(transform: u64, manager: u64) needs { MfCall, std.Unsafe } {
+    if manager != 0u64 {
+        if transform != 0u64 {
+            let _ = MfCall.process_message(com_slot(transform, 23u64), transform, MFT_MESSAGE_SET_D3D_MANAGER, 0u64)
+        }
+        mf_release(manager)
+    }
+}
+
+pub fn hevc_open_ex(width: u32, height: u32, fps: u32, bitrate: u32, d3d_device: u64) -> HevcOpen needs { Mf, MfCall, std.Unsafe } {
     let hr_su = Mf.mf_startup(MF_VERSION, 0u32)
     if hr_su < 0i32 {
         return HevcOpen { enc: Option.None, stage: "MFStartup", hr: hr_su, mft_count: 0u32, used_hw: false }
@@ -214,9 +239,33 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
         let _ = MfCall.set_u32(com_slot(a, 21u64), a, MF_LOW_LATENCY[0u64..16u64], 1u32)
         mf_release(a)
     }
+    let d3d_manager = 0u64
+    if d3d_device != 0u64 {
+        let token = U32Out { value: 0u32 }
+        let mgr = PtrOut { value: 0u64 }
+        let hr_mgr = Mf.create_dxgi_device_manager(mut token, mut mgr)
+        if hr_mgr < 0i32 || mgr.value == 0u64 {
+            mf_release(transform)
+            return HevcOpen { enc: Option.None, stage: "MFCreateDXGIDeviceManager", hr: hr_mgr, mft_count: count.value, used_hw: used_hw }
+        }
+        d3d_manager = mgr.value
+        let hr_reset = MfCall.reset_device(com_slot(d3d_manager, 7u64), d3d_manager, d3d_device, token.value)
+        if hr_reset < 0i32 {
+            mf_release(d3d_manager)
+            mf_release(transform)
+            return HevcOpen { enc: Option.None, stage: "IMFDXGIDeviceManager.ResetDevice", hr: hr_reset, mft_count: count.value, used_hw: used_hw }
+        }
+        let hr_dm = MfCall.process_message(com_slot(transform, 23u64), transform, MFT_MESSAGE_SET_D3D_MANAGER, d3d_manager)
+        if hr_dm < 0i32 {
+            mf_release(d3d_manager)
+            mf_release(transform)
+            return HevcOpen { enc: Option.None, stage: "MFT_MESSAGE_SET_D3D_MANAGER", hr: hr_dm, mft_count: count.value, used_hw: used_hw }
+        }
+    }
     let out_mt = PtrOut { value: 0u64 }
     let hr_mt = Mf.create_media_type(mut out_mt)
     if hr_mt < 0i32 || out_mt.value == 0u64 {
+        release_d3d_manager(transform, d3d_manager)
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "MFCreateMediaType(out)", hr: hr_mt, mft_count: count.value, used_hw: used_hw }
     }
@@ -231,12 +280,14 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
     let hr_so = MfCall.set_output_type(com_slot(transform, 16u64), transform, 0u32, om, 0u32)
     mf_release(om)
     if hr_so < 0i32 {
+        release_d3d_manager(transform, d3d_manager)
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "SetOutputType", hr: if hr_br < 0i32 { hr_br } else { hr_so }, mft_count: count.value, used_hw: used_hw }
     }
     let in_mt = PtrOut { value: 0u64 }
     let hr_imt = Mf.create_media_type(mut in_mt)
     if hr_imt < 0i32 || in_mt.value == 0u64 {
+        release_d3d_manager(transform, d3d_manager)
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "MFCreateMediaType(in)", hr: hr_imt, mft_count: count.value, used_hw: used_hw }
     }
@@ -250,12 +301,14 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
     let hr_si = MfCall.set_input_type(com_slot(transform, 15u64), transform, 0u32, im, 0u32)
     mf_release(im)
     if hr_si < 0i32 {
+        release_d3d_manager(transform, d3d_manager)
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "SetInputType", hr: hr_si, mft_count: count.value, used_hw: used_hw }
     }
     let osi = MftOutputInfo { flags: 0u32, cb_size: 0u32, cb_alignment: 0u32 }
     let hr_osi = MfCall.get_output_stream_info(com_slot(transform, 7u64), transform, 0u32, mut osi)
     if hr_osi < 0i32 {
+        release_d3d_manager(transform, d3d_manager)
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "GetOutputStreamInfo", hr: hr_osi, mft_count: count.value, used_hw: used_hw }
     }
@@ -266,6 +319,7 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
     let eg_out = PtrOut { value: 0u64 }
     let hr_qi = MfCall.query_interface(com_slot(transform, 0u64), transform, IID_IMF_MEDIA_EVENT_GENERATOR[0u64..16u64], mut eg_out)
     if hr_qi < 0i32 || eg_out.value == 0u64 {
+        release_d3d_manager(transform, d3d_manager)
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "QI(IMFMediaEventGenerator)", hr: hr_qi, mft_count: count.value, used_hw: used_hw }
     }
@@ -283,6 +337,8 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
         transform: transform,
         event_gen: eg_out.value,
         codec_api: codec_api,
+        d3d_manager: d3d_manager,
+        gpu_input: d3d_device != 0u64,
         width: width,
         height: height,
         fps: fps,
@@ -293,6 +349,8 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
         has_pending: false,
         pending: Vec.new(),
         pending_pts: 0i64,
+        pending_tex: 0u64,
+        pending_is_tex: false,
         faulted: false,
         out_count: 0u64,
         out_bytes: 0u64,
@@ -308,12 +366,23 @@ pub fn hevc_close(mut e: HevcEncoder) needs { Mf, MfCall, std.Unsafe } {
         let _ = MfCall.process_message(com_slot(e.transform, 23u64), e.transform, MFT_MESSAGE_END_OF_STREAM, 0u64)
         let _ = MfCall.process_message(com_slot(e.transform, 23u64), e.transform, MFT_MESSAGE_END_STREAMING, 0u64)
         let _ = MfCall.process_message(com_slot(e.transform, 23u64), e.transform, MFT_MESSAGE_FLUSH, 0u64)
+        if e.d3d_manager != 0u64 {
+            let _ = MfCall.process_message(com_slot(e.transform, 23u64), e.transform, MFT_MESSAGE_SET_D3D_MANAGER, 0u64)
+        }
+        // Mirror host-native-rs: call IMFShutdown before dropping the transform so hardware MFTs
+        // release their internal D3D device / worker threads on encoder rebuild.
+        let sd = PtrOut { value: 0u64 }
+        if MfCall.query_interface(com_slot(e.transform, 0u64), e.transform, IID_IMF_SHUTDOWN[0u64..16u64], mut sd) >= 0i32 && sd.value != 0u64 {
+            let _ = MfCall.shutdown_mft(com_slot(sd.value, 3u64), sd.value)
+            mf_release(sd.value)
+        }
     }
     if e.codec_api != 0u64 { mf_release(e.codec_api); e.codec_api = 0u64 }
     mf_release(e.event_gen)
     mf_release(e.transform)
     e.event_gen = 0u64
     e.transform = 0u64
+    if e.d3d_manager != 0u64 { mf_release(e.d3d_manager); e.d3d_manager = 0u64 }
     let _ = Mf.mf_shutdown(MF_VERSION, 0u32)
 }
 
@@ -332,6 +401,18 @@ pub fn hevc_submit_frame(mut e: HevcEncoder, src: [u8], pts_micros: i64) needs {
     if n > 0u64 { Mf.rtl_copy_slices(mut buf.view_of_mut(), src, n) }
     e.pending = buf
     e.pending_pts = pts_micros
+    e.pending_tex = 0u64
+    e.pending_is_tex = false
+    e.has_pending = true
+}
+
+/// Zero-copy input: queue an NV12 D3D11 texture (owned by the GpuConverter ring).
+pub fn hevc_submit_texture(mut e: HevcEncoder, tex: u64, pts_micros: i64) needs { std.Unsafe } {
+    if e.faulted || tex == 0u64 { return }
+    e.pending = Vec.new()
+    e.pending_pts = pts_micros
+    e.pending_tex = tex
+    e.pending_is_tex = true
     e.has_pending = true
 }
 
@@ -365,6 +446,59 @@ fn feed_input(transform: u64, nv12: [u8], pts_micros: i64, dur_hns: i64) -> i32 
     mf_release(samp)
     mf_release(buf)
     if hr_in < 0i32 { hr_in } else { 0i32 }
+}
+
+/// Zero-copy: wrap the NV12 D3D11 texture as a surface-backed sample (no RAM copy).
+fn feed_input_texture(transform: u64, tex: u64, pts_micros: i64, dur_hns: i64) -> i32 needs { Mf, MfCall, std.Unsafe } {
+    if tex == 0u64 { return -1i32 }
+    let buf_out = PtrOut { value: 0u64 }
+    let hr_mb = Mf.create_dxgi_surface_buffer(IID_ID3D11TEXTURE2D[0u64..16u64], tex, 0u32, 0i32, mut buf_out)
+    if hr_mb < 0i32 || buf_out.value == 0u64 { return if hr_mb < 0i32 { hr_mb } else { -1i32 } }
+    let buf = buf_out.value
+    let b2d_out = PtrOut { value: 0u64 }
+    let hr_qi = MfCall.query_interface(com_slot(buf, 0u64), buf, IID_IMF2DBUFFER[0u64..16u64], mut b2d_out)
+    if hr_qi < 0i32 || b2d_out.value == 0u64 {
+        mf_release(buf)
+        return if hr_qi < 0i32 { hr_qi } else { -2i32 }
+    }
+    let b2d = b2d_out.value
+    let clen = U32Out { value: 0u32 }
+    let hr_len = MfCall.get_contiguous_length(com_slot(b2d, 7u64), b2d, mut clen)
+    mf_release(b2d)
+    if hr_len < 0i32 {
+        mf_release(buf)
+        return hr_len
+    }
+    let _ = MfCall.buffer_set_len(com_slot(buf, 6u64), buf, clen.value)
+    let samp_out = PtrOut { value: 0u64 }
+    let hr_cs = Mf.create_sample(mut samp_out)
+    if hr_cs < 0i32 || samp_out.value == 0u64 {
+        mf_release(buf)
+        return if hr_cs < 0i32 { hr_cs } else { -3i32 }
+    }
+    let samp = samp_out.value
+    let _ = MfCall.add_buffer(com_slot(samp, 42u64), samp, buf)
+    let _ = MfCall.set_sample_time(com_slot(samp, 36u64), samp, pts_micros * 10i64)
+    let _ = MfCall.set_sample_duration(com_slot(samp, 38u64), samp, dur_hns)
+    let hr_in = MfCall.process_input(com_slot(transform, 24u64), transform, 0u32, samp, 0u32)
+    mf_release(samp)
+    mf_release(buf)
+    if hr_in < 0i32 { hr_in } else { 0i32 }
+}
+
+fn feed_pending(mut e: HevcEncoder) -> i32 needs { Mf, MfCall, std.Unsafe } {
+    let tf = e.transform
+    let dur = e.frame_duration_hns
+    let pts = e.pending_pts
+    let fr = if e.pending_is_tex {
+        feed_input_texture(tf, e.pending_tex, pts, dur)
+    } else {
+        feed_input(tf, e.pending.view_of(), pts, dur)
+    }
+    e.has_pending = false
+    e.pending_tex = 0u64
+    e.pending_is_tex = false
+    fr
 }
 
 fn drain_output(mut e: HevcEncoder, mut out: Vec<EncodedFrame>) needs { Mf, MfCall, std.Unsafe } {
@@ -440,11 +574,7 @@ pub fn hevc_pump(mut e: HevcEncoder) -> Vec<EncodedFrame> needs { Mf, MfCall, st
     let out: Vec<EncodedFrame> = Vec.new()
     if e.faulted { return out }
     if e.need_input && e.has_pending {
-        let tf = e.transform
-        let dur = e.frame_duration_hns
-        let pts = e.pending_pts
-        let fr = feed_input(tf, e.pending.view_of(), pts, dur)
-        e.has_pending = false
+        let fr = feed_pending(mut e)
         e.need_input = false
         if fr < 0i32 {
             e.faulted = true
@@ -472,11 +602,7 @@ pub fn hevc_pump(mut e: HevcEncoder) -> Vec<EncodedFrame> needs { Mf, MfCall, st
         mf_release(ev.value)
         if ty.value == METRANSFORM_NEED_INPUT {
             if e.has_pending {
-                let tf = e.transform
-                let dur = e.frame_duration_hns
-                let pts = e.pending_pts
-                let fr = feed_input(tf, e.pending.view_of(), pts, dur)
-                e.has_pending = false
+                let fr = feed_pending(mut e)
                 if fr < 0i32 {
                     e.faulted = true
                     e.fail_where = 3u32
@@ -493,11 +619,7 @@ pub fn hevc_pump(mut e: HevcEncoder) -> Vec<EncodedFrame> needs { Mf, MfCall, st
         }
     }
     if e.need_input && e.has_pending && !e.faulted {
-        let tf = e.transform
-        let dur = e.frame_duration_hns
-        let pts = e.pending_pts
-        let fr = feed_input(tf, e.pending.view_of(), pts, dur)
-        e.has_pending = false
+        let fr = feed_pending(mut e)
         e.need_input = false
         if fr < 0i32 { e.faulted = true; e.fail_where = 3u32; e.fail_hr = fr }
     }
@@ -624,4 +746,10 @@ test "codec api variant u32 layout" {
     assert v[8u64] == 0x04u8 && v[9u64] == 0x03u8 && v[10u64] == 0x02u8 && v[11u64] == 0x01u8
     let f = variant_u32_bytes(1u32)
     assert f[8u64] == 1u8 && f[9u64] == 0u8
+}
+
+test "hevc dxgi device manager constants" {
+    assert MFT_MESSAGE_SET_D3D_MANAGER == 2u32
+    assert MFT_MESSAGE_BEGIN_STREAMING == 0x10000000u32
+    assert IID_IMF2DBUFFER[0u64] == 0xF9u8 && IID_IMF2DBUFFER[15u64] == 0xBBu8
 }
