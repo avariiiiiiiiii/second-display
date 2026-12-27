@@ -71,6 +71,24 @@ pub fn build_video(pts_micros: i64, keyframe: bool, payload: [u8]) -> Vec<u8> {
     out
 }
 
+pub fn push_i32_le(mut out: Vec<u8>, v: i32) {
+    let u: u32 = if v < 0i32 { (v.to_i64() + 4294967296i64).to_u32() } else { v.to_u32() }
+    push_u32_le(mut out, u)
+}
+
+pub fn build_cursor(visible: bool, x: i32, y: i32, cw: i32, ch: i32, bgra: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    out.push(PKT_CURSOR)
+    push_u32_le(mut out, (17u64 + bgra.len()).to_u32())
+    out.push(if visible { 1u8 } else { 0u8 })
+    push_i32_le(mut out, x)
+    push_i32_le(mut out, y)
+    push_i32_le(mut out, cw)
+    push_i32_le(mut out, ch)
+    for b in bgra { out.push(b) }
+    out
+}
+
 pub fn is_hevc_keyframe(data: [u8]) -> bool {
     let i: u64 = 0u64
     let n: u64 = data.len()
@@ -123,4 +141,18 @@ test "video packet layout and keyframe detection" {
     assert p[13] == 1u8
     let delta: [u8; 5] = [0u8, 0u8, 1u8, 0x02u8, 0x01u8]
     assert !is_hevc_keyframe(delta)
+}
+
+test "cursor packet layout" {
+    let px: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    let p = build_cursor(true, -5i32, 300i32, 32i32, 32i32, px[0u64..4u64])
+    assert p.len() == 5u64 + 17u64 + 4u64
+    assert p[0] == PKT_CURSOR
+    assert read_u32_le(p, 1u64) == 21u32
+    assert p[5] == 1u8
+    assert read_u32_le(p, 6u64) == 0xFFFFFFFBu32
+    assert read_u32_le(p, 10u64) == 300u32
+    assert read_u32_le(p, 14u64) == 32u32
+    assert read_u32_le(p, 18u64) == 32u32
+    assert p[22] == 1u8 && p[25] == 4u8
 }

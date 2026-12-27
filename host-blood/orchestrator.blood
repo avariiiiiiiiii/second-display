@@ -4,48 +4,119 @@ fn sleep_1s() needs { std.sys.Clock } {
     std.time.sleep(std.time.Duration { ns: 1_000_000_000i64 })
 }
 
-fn sleep_2s() needs { std.sys.Clock } {
-    std.time.sleep(std.time.Duration { ns: 2_000_000_000i64 })
+fn sleep_ns(ns: i64) needs { std.sys.Clock } {
+    std.time.sleep(std.time.Duration { ns: ns })
 }
 
-fn read_exact(client: std.os.Fd, mut out: std.bytes.Bytes, need: u64) -> bool needs { std.sys.Net } {
-    while out.len() < need {
-        let n = std.sys.Net.recv_upto(client, mut out, need - out.len()) catch { _ => return false }
-        if n == 0u64 { return false }
+@derive(Copy)
+pub struct Ctl {
+    pub stop: u32,
+    pub frames: u64,
+    pub bytes: u64,
+    pub cursors: u64,
+    pub pings: u64,
+    pub enc_fault: u32,
+    pub cap_err: u32,
+    pub keyframes: u64,
+    pub enc_hr: i32,
+    pub cap_w: u32,
+    pub cap_h: u32,
+    pub tray_cmd: u32,
+}
+
+pub struct PingArgs {
+    pub sock: u64,
+    pub state: Shared<Mutex<Ctl>>,
+    pub lock: Shared<Mutex<u32>>,
+}
+
+pub struct InputArgs {
+    pub sock: u64,
+    pub state: Shared<Mutex<Ctl>>,
+}
+
+fn stop_requested(st: Shared<Mutex<Ctl>>) -> bool {
+    Shared.with_mutex(st, { c => c.stop != 0u32 })
+}
+
+fn request_stop(st: Shared<Mutex<Ctl>>) {
+    Shared.with_mutex(st, { c => { c.stop = 1u32 } })
+}
+
+fn send_all(sock: u64, data: [u8]) -> bool needs { Ws2 } {
+    let total: u64 = 0u64
+    while total < data.len() {
+        let rem = (data.len() - total).to_i32()
+        let n = Ws2.send(sock, data[total..data.len()], rem, 0i32)
+        if n <= 0i32 { return false }
+        total += n.to_u64()
     }
     true
 }
 
-fn ping_loop(sock: u64) needs { std.sys.Clock, Ws2 } {
-    while true {
-        sleep_2s()
-        let ping = build_ping()
-        let sent = Ws2.send(sock, ping.view_of(), 5i32, 0i32)
-        if sent <= 0i32 { break }
-    }
+fn send_locked(sock: u64, lock: Shared<Mutex<u32>>, data: [u8]) -> bool needs { Ws2 } {
+    Shared.with_mutex(lock, { v => {
+        v = 1u32
+        let ok = send_all(sock, data)
+        v = 0u32
+        ok
+    } })
 }
 
-/// Handshake, READY, heartbeat thread and input packet loop for one connected client.
-fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2 } {
-    if !read_handshake(client) { return false }
-    let ready = build_ready(1920u32, 1280u32, 30u32, 2u8)
-    let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return false }
-    log_line("Client connected, READY sent")
-    let raw = std.os.with_win32_socket<u64>(client.borrow(), { h: u64 => h }) ?? 0u64
-    let handle = match (std.sys.Thread.spawn(raw, { move s => ping_loop(s) })) {
-        .Ok(t) => t,
-        .Err(_) => { log_line("ping thread spawn failed"); return false },
+fn ping_loop(move a: PingArgs) needs { std.sys.Clock, Ws2 } {
+    let sock = a.sock
+    while !stop_requested(a.state) {
+        let i: u32 = 0u32
+        while i < 10u32 && !stop_requested(a.state) {
+            sleep_ns(200_000_000i64)
+            i += 1u32
+        }
+        if stop_requested(a.state) { break }
+        let ping = build_ping()
+        let ok = send_locked(sock, a.lock, ping.view_of())
+        if !ok {
+            request_stop(a.state)
+            break
+        }
+        Shared.with_mutex(a.state, { c => { c.pings += 1u64 } })
     }
-    while true {
-        let hdr = std.bytes.Bytes.with_capacity(5)
-        if !read_exact(client, mut hdr, 5u64) { break }
-        let h = hdr.view_of()
-        let ty = h[0]
-        let len = read_u32_le(h, 1u64).to_u64()
-        if len > 4096u64 { break }
-        let pay = std.bytes.Bytes.with_capacity(len)
-        if len > 0u64 && !read_exact(client, mut pay, len) { break }
-        let p = pay.view_of()
+    Shared.release_mutex(move a.lock)
+    Shared.release_mutex(move a.state)
+}
+
+fn input_loop(move a: InputArgs) needs { Ws2, User32 } {
+    let sock = a.sock
+    let hdr: [u8; 5] = [0u8; 5]
+    let payload: [u8; 4096] = [0u8; 4096]
+    while !stop_requested(a.state) {
+        let got: u64 = 0u64
+        while got < 5u64 {
+            let n = Ws2.recv(sock, mut hdr[got..5u64], (5u64 - got).to_i32(), 0i32)
+            if n <= 0i32 {
+                request_stop(a.state)
+                Shared.release_mutex(move a.state)
+                return
+            }
+            got += n.to_u64()
+        }
+        let ty = hdr[0]
+        let len = read_u32_le(hdr[0u64..5u64], 1u64).to_u64()
+        if len > 4096u64 {
+            request_stop(a.state)
+            Shared.release_mutex(move a.state)
+            return
+        }
+        let have: u64 = 0u64
+        while have < len {
+            let n = Ws2.recv(sock, mut payload[have..len], (len - have).to_i32(), 0i32)
+            if n <= 0i32 {
+                request_stop(a.state)
+                Shared.release_mutex(move a.state)
+                return
+            }
+            have += n.to_u64()
+        }
+        let p = payload[0u64..len]
         if ty == PKT_TOUCH && len >= 10u64 {
             let action = p[0]
             let x = std.f32.from_bits(read_u32_le(p, 2u64))
@@ -57,42 +128,392 @@ fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, s
             inject_key(action, code)
         }
     }
-    let _ = std.sys.Thread.join(move handle)
-    log_line("Client disconnected")
-    true
+    Shared.release_mutex(move a.state)
 }
 
-pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2 } fails { std.sys.IoError } {
+fn scale_dim(v: i32, out_dim: u32, in_dim: u32) -> i32 {
+    if in_dim == 0u32 { return v }
+    ((v.to_i64() * out_dim.to_i64()) / in_dim.to_i64()).to_i32()
+}
+
+fn scale_u32(v: u32, out_dim: u32, in_dim: u32) -> u32 {
+    if in_dim == 0u32 { return v }
+    ((v.to_u64() * out_dim.to_u64()) / in_dim.to_u64()).to_u32()
+}
+
+fn scale_bgra(src: [u8], sw: i32, sh: i32, dw: i32, dh: i32) -> Vec<u8> {
+    if sw <= 0i32 || sh <= 0i32 || dw <= 0i32 || dh <= 0i32 { return Vec.new() }
+    if sw == dw && sh == dh {
+        let out: Vec<u8> = Vec.new()
+        for b in src { out.push(b) }
+        return out
+    }
+    let dst = Vec.filled((dw.to_u64()) * (dh.to_u64()) * 4u64, 0u8)
+    let dv = dst.view_of_mut()
+    let sy: i32 = 0i32
+    let y: i32 = 0i32
+    while y < dh {
+        sy = (y.to_i64() * sh.to_i64() / dh.to_i64()).to_i32()
+        let sx: i32 = 0i32
+        let x: i32 = 0i32
+        while x < dw {
+            sx = (x.to_i64() * sw.to_i64() / dw.to_i64()).to_i32()
+            let si = (sy.to_u64() * sw.to_u64() + sx.to_u64()) * 4u64
+            let di = (y.to_u64() * dw.to_u64() + x.to_u64()) * 4u64
+            if si + 3u64 < src.len() && di + 3u64 < dv.len() {
+                dv[di] = src[si]
+                dv[di + 1u64] = src[si + 1u64]
+                dv[di + 2u64] = src[si + 2u64]
+                dv[di + 3u64] = src[si + 3u64]
+            }
+            x += 1i32
+        }
+        y += 1i32
+    }
+    dst
+}
+
+/// Live capture -> BGRA->NV12 -> HEVC -> VIDEO/CURSOR packets. Runs on the session thread.
+/// max_secs == 0: until stop flag; otherwise bounded by wall clock seconds.
+fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, enc_w: u32, enc_h: u32, fps: u32, bitrate: u32, max_secs: u64, tray_hwnd: u64) needs { Dxgi, ComCall, K32, User32, Mf, MfCall, Ws2, TrayApi, std.Unsafe, std.sys.Clock } {
+    let start_ms = K32.get_tick_count64()
+    let target = pick_capture_target()
+    let cap_opt = dxgi_open(target)
+    let cap = match cap_opt {
+        Option.Some(c) => c,
+        Option.None => {
+            Shared.with_mutex(state, { c => { c.cap_err = 1u32 } })
+            return
+        },
+    }
+    Shared.with_mutex(state, { c => { c.cap_w = cap.width; c.cap_h = cap.height } })
+    let o = hevc_open(enc_w, enc_h, fps, bitrate)
+    let enc = match o.enc {
+        Option.Some(e) => e,
+        Option.None => {
+            Shared.with_mutex(state, { c => { c.enc_fault = 1u32; c.enc_hr = o.hr } })
+            let cap_close = cap
+            dxgi_close(mut cap_close)
+            return
+        },
+    }
+    let cap2 = cap
+    let enc2 = enc
+    let last_nv12: Vec<u8> = Vec.new()
+    let have_frame = false
+    let last_cv = false
+    let last_cx: i32 = -99999i32
+    let last_cy: i32 = -99999i32
+    let last_cw: u32 = 0u32
+    let last_ch: u32 = 0u32
+    let sent_cursor_any = false
+    let frame_ms: u64 = 1000u64 / fps.to_u64()
+    while !stop_requested(state) && !enc2.faulted {
+        if max_secs > 0u64 && K32.get_tick_count64() - start_ms >= max_secs * 1000u64 { break }
+        let tcmd = tray_poll(tray_hwnd)
+        if tcmd == 2u32 || tcmd == 3u32 {
+            Shared.with_mutex(state, { c => { c.tray_cmd = tcmd } })
+            request_stop(state)
+            break
+        }
+        let loop_t0 = K32.get_tick_count64()
+        let mapped = MappedSub { data: 0u64, row_pitch: 0u32, depth_pitch: 0u32 }
+        let st = dxgi_grab(mut cap2, 8u32, mut mapped)
+        if st == 1i32 && mapped.data != 0u64 {
+            last_nv12 = bgra_to_nv12_ptr(mapped.data, mapped.row_pitch.to_u64(), enc_w.to_u64(), enc_h.to_u64())
+            have_frame = true
+            dxgi_end_frame(mut cap2)
+        }
+        let cv = cap2.cur_visible
+        let cx = cap2.cur_x
+        let cy = cap2.cur_y
+        let cw = cap2.cur_w
+        let ch = cap2.cur_h
+        let win_visible = cv
+        if !cap2.cursor_seen {
+            let wc = cursor_win32(cap2.origin_x, cap2.origin_y)
+            win_visible = wc.visible
+            cx = wc.x
+            cy = wc.y
+        }
+        let scx = scale_dim(cx, enc_w, cap2.width)
+        let scy = scale_dim(cy, enc_h, cap2.height)
+        let scw = scale_u32(cw, enc_w, cap2.width)
+        let sch = scale_u32(ch, enc_h, cap2.height)
+        let changed = !sent_cursor_any || win_visible != last_cv || scx != last_cx || scy != last_cy || scw != last_cw || sch != last_ch || cap2.cur_dirty
+        if changed {
+            let bgra_send: Vec<u8> = Vec.new()
+            if win_visible && cw > 0u32 && ch > 0u32 && cap2.cur_bgra.len() == cw.to_u64() * ch.to_u64() * 4u64 {
+                if cw == scw && ch == sch {
+                    bgra_send = cap2.cur_bgra.clone()
+                } else {
+                    bgra_send = scale_bgra(cap2.cur_bgra.view_of(), cw.to_i32(), ch.to_i32(), scw.to_i32(), sch.to_i32())
+                }
+            }
+            let cpkt = build_cursor(win_visible, scx, scy, scw.to_i32(), sch.to_i32(), bgra_send.view_of())
+            if send_locked(sock, lock, cpkt.view_of()) {
+                Shared.with_mutex(state, { c => { c.cursors += 1u64 } })
+            } else {
+                request_stop(state)
+                break
+            }
+            last_cv = win_visible
+            last_cx = scx
+            last_cy = scy
+            last_cw = scw
+            last_ch = sch
+            sent_cursor_any = true
+            cap2.cur_dirty = false
+        }
+        if have_frame {
+            let pts = std.time.wall_ns() / 1000i64
+            hevc_submit_frame(mut enc2, last_nv12.view_of(), pts)
+            let frames = hevc_pump(mut enc2)
+            for f in frames {
+                let vpkt = build_video(f.pts_micros, f.keyframe, f.data.view_of())
+                if send_locked(sock, lock, vpkt.view_of()) {
+                    let flen = f.len
+                    let fkey = f.keyframe
+                    Shared.with_mutex(state, { c => {
+                        c.frames += 1u64
+                        c.bytes += flen
+                        if fkey { c.keyframes += 1u64 }
+                    } })
+                } else {
+                    request_stop(state)
+                    break
+                }
+            }
+        }
+        let elapsed = K32.get_tick_count64() - loop_t0
+        if elapsed < frame_ms {
+            let rem_ns: i64 = ((frame_ms - elapsed) * 1_000_000u64).to_i64()
+            sleep_ns(rem_ns)
+        }
+    }
+    if enc2.faulted {
+        let hr = enc2.fail_hr
+        Shared.with_mutex(state, { c => { c.enc_fault = 1u32; c.enc_hr = hr } })
+    }
+    hevc_close(mut enc2)
+    dxgi_close(mut cap2)
+}
+
+pub struct SessionResult {
+    pub connected: bool,
+    pub streamed: bool,
+    pub width: u32,
+    pub height: u32,
+    pub cap_w: u32,
+    pub cap_h: u32,
+    pub frames: u64,
+    pub bytes: u64,
+    pub keyframes: u64,
+    pub cursors: u64,
+    pub pings: u64,
+    pub enc_fault: u32,
+    pub cap_err: u32,
+    pub enc_hr: i32,
+    pub tray_cmd: u32,
+}
+
+fn pick_capture_dims() -> (u32, u32, bool) needs { Dxgi, ComCall, K32, User32, std.Unsafe } {
+    let target = pick_capture_target()
+    let opt = dxgi_open(target)
+    match opt {
+        Option.Some(s) => {
+            let w = s.width & 0xFFFFFFFEu32
+            let h = s.height & 0xFFFFFFFEu32
+            let sc = s
+            dxgi_close(mut sc)
+            if w > 0u32 && h > 0u32 { (w, h, true) } else { (1920u32, 1280u32, false) }
+        },
+        Option.None => (1920u32, 1280u32, false),
+    }
+}
+
+fn empty_session(ok: bool, w: u32, h: u32) -> SessionResult {
+    SessionResult { connected: ok, streamed: false, width: w, height: h, cap_w: 0u32, cap_h: 0u32, frames: 0u64, bytes: 0u64, keyframes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, enc_hr: 0i32, tray_cmd: 0u32 }
+}
+
+fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64) -> SessionResult needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
+    if !read_handshake(client) {
+        return empty_session(false, 0u32, 0u32)
+    }
+    let dims = pick_capture_dims()
+    let enc_w = dims.0
+    let enc_h = dims.1
+    let can_stream = dims.2
+    let ready = build_ready(enc_w, enc_h, 30u32, 2u8)
+    let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return empty_session(false, enc_w, enc_h) }
+    log_line("Client connected, READY ${enc_w}x${enc_h} stream=${can_stream}")
+    let raw = std.os.with_win32_socket<u64>(client.borrow(), { h: u64 => h }) ?? 0u64
+    let state = Shared.new_mutex(Ctl { stop: 0u32, frames: 0u64, bytes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, keyframes: 0u64, enc_hr: 0i32, cap_w: 0u32, cap_h: 0u32, tray_cmd: 0u32 })
+    let ping_state = Shared.share(state)
+    let ping_lock = Shared.new_mutex(0u32)
+    let stream_lock = Shared.share(ping_lock)
+    let ping_args = PingArgs { sock: raw, state: ping_state, lock: ping_lock }
+    let ping_handle = match std.sys.Thread.spawn(ping_args, { move a => ping_loop(move a) }) {
+        .Ok(t) => t,
+        .Err(e) => {
+            let ea = e.arg
+            Shared.release_mutex(move ea.lock)
+            Shared.release_mutex(move ea.state)
+            Shared.release_mutex(move stream_lock)
+            Shared.release_mutex(move state)
+            log_line("ping thread spawn failed")
+            return empty_session(false, enc_w, enc_h)
+        },
+    }
+    let input_state = Shared.share(state)
+    let input_args = InputArgs { sock: raw, state: input_state }
+    let input_handle = match std.sys.Thread.spawn(input_args, { move a => input_loop(move a) }) {
+        .Ok(t) => t,
+        .Err(e) => {
+            let ea = e.arg
+            Shared.release_mutex(move ea.state)
+            request_stop(state)
+            let _ = Ws2.shutdown(raw, 2i32)
+            let _ = std.sys.Thread.join(move ping_handle)
+            Shared.release_mutex(move state)
+            Shared.release_mutex(move stream_lock)
+            log_line("input thread spawn failed")
+            return empty_session(false, enc_w, enc_h)
+        },
+    }
+    if can_stream {
+        stream_loop(raw, state, stream_lock, enc_w, enc_h, 30u32, 12_000_000u32, run_secs, tray_hwnd)
+    } else if run_secs == 0u64 {
+        while !stop_requested(state) {
+            let tcmd = tray_poll(tray_hwnd)
+            if tcmd == 2u32 || tcmd == 3u32 {
+                Shared.with_mutex(state, { c => { c.tray_cmd = tcmd } })
+                break
+            }
+            sleep_ns(50_000_000i64)
+        }
+    } else {
+        let ticks: u64 = run_secs * 10u64
+        while ticks > 0u64 {
+            sleep_ns(100_000_000i64)
+            ticks -= 1u64
+        }
+    }
+    request_stop(state)
+    let _ = Ws2.shutdown(raw, 2i32)
+    let _ = std.sys.Thread.join(move ping_handle)
+    let _ = std.sys.Thread.join(move input_handle)
+    let res = Shared.with_mutex(state, { c => SessionResult {
+        connected: true,
+        streamed: can_stream && c.frames > 0u64,
+        width: enc_w,
+        height: enc_h,
+        cap_w: c.cap_w,
+        cap_h: c.cap_h,
+        frames: c.frames,
+        bytes: c.bytes,
+        keyframes: c.keyframes,
+        cursors: c.cursors,
+        pings: c.pings,
+        enc_fault: c.enc_fault,
+        cap_err: c.cap_err,
+        enc_hr: c.enc_hr,
+        tray_cmd: c.tray_cmd,
+    } })
+    Shared.release_mutex(move stream_lock)
+    Shared.release_mutex(move state)
+    log_line("Client disconnected frames=${res.frames} bytes=${res.bytes} keyframes=${res.keyframes} cursors=${res.cursors} pings=${res.pings} enc_fault=${res.enc_fault} cap_err=${res.cap_err} enc_hr=${res.enc_hr}")
+    res
+}
+
+fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
+    let r = session_run(client, 0u64, 0u64)
+    r.connected
+}
+
+/// --listen-stream-test SECS: accept one local client, stream live desktop video+cursor, report stats.
+pub fn run_stream_test(secs: u64) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } fails { std.sys.IoError } {
+    let listener = serve_listener(0u16)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
+    std.sys.Stdio.write_out("LISTEN ${port}\n")?
+    let client = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move client)
+    let r = session_run(client, secs, 0u64)
+    std.sys.Stdio.write_out("STREAM-TEST connected=${r.connected} streamed=${r.streamed} enc=${r.width}x${r.height} cap=${r.cap_w}x${r.cap_h} frames=${r.frames} bytes=${r.bytes} keyframes=${r.keyframes} cursors=${r.cursors} pings=${r.pings} enc_fault=${r.enc_fault} cap_err=${r.cap_err} enc_hr=${r.enc_hr}\n")?
+    if r.connected && r.cap_err == 0u32 && r.enc_fault == 0u32 && r.frames > 0u64 { 0u8 } else { 1u8 }
+}
+
+pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, VddApi, TrayApi, TraySym, std.Unsafe } fails { std.sys.IoError } {
     let listener = serve_listener(0u16)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
     log_line("host-blood auto: listening on tcp:${port}, waiting for tablet")
+    let missing_polls: u32 = 0u32
+    let candidate: str = ""
+    let candidate_polls: u32 = 0u32
     while true {
         if !power_load() {
+            missing_polls = 0u32
+            candidate = ""
+            candidate_polls = 0u32
             sleep_1s()
             continue
         }
         let adb = adb_path()
         let devs = adb_devices()
         if devs.len() == 0u64 {
+            missing_polls += 1u32
+            candidate = ""
+            candidate_polls = 0u32
+            if missing_polls == 2u32 {
+                if has_vdd_phantom() {
+                    log_line("auto: no tablet after 2 polls вЂ” detaching VDD phantom and disabling VDD")
+                    vdd_disable()
+                }
+            }
             sleep_1s()
             continue
         }
         let serial = devs[0u64].clone()
         let r = adb_readiness(adb.clone(), serial.clone())
         if !r.ready {
+            missing_polls = 0u32
+            if candidate != serial || candidate_polls == 0u32 {
+                log_line("auto: device ${serial} waiting: ${r.reason}")
+            }
+            candidate = ""
+            candidate_polls = 0u32
             sleep_1s()
             continue
         }
-        log_line("Tablet ready: ${serial}; enabling VDD, reverse tcp:${port}, launching client")
+        if candidate == serial && candidate_polls >= 1u32 {
+            candidate_polls += 1u32
+        } else {
+            candidate = serial.clone()
+            candidate_polls = 1u32
+            log_line("auto: device ${serial} ready вЂ” waiting for stable connection (poll 1/2)")
+            sleep_1s()
+            continue
+        }
+        missing_polls = 0u32
+        log_line("auto: tablet ready ${serial}; detach VDD phantom, enable VDD, reverse tcp:${port}, launch client")
+        vdd_detach_phantoms()
         vdd_enable()
         adb_reverse(adb.clone(), serial.clone(), port)
         adb_launch_client(adb.clone(), serial.clone())
         let client = std.sys.Net.accept(listener) catch {
-            std.sys.IoError { .. } => { sleep_1s(); continue },
+            std.sys.IoError { .. } => {
+                sleep_1s()
+                continue
+            },
         }
         let _ = serve_client(client)
         std.sys.Net.close_quiet(move client)
+        vdd_disable()
+        candidate = ""
+        candidate_polls = 0u32
+        log_line("auto: session closed вЂ” VDD detached/disabled, back to waiting")
     }
     0u8
 }

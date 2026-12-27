@@ -1,16 +1,99 @@
 namespace blood_host
 
 pub const VDD_INSTANCE: str = "ROOT\\DISPLAY\\0000"
+const CDS_DETACH: u32 = 0x00000008u32
 
-fn run_hidden(argv: Vec<str>) needs { std.sys.Process } {
-    let cmd = std.sys.argv_command(argv)
-    let _ = std.sys.Process.run(cmd) catch { _ => return }
+pub shareable extern service VddApi {
+    fn change_display_settings_ex_a(device: std.ffi.CStr, dev_mode: u64, hwnd: u64, flags: u32, lparam: u64) -> i32 = "ChangeDisplaySettingsExA";
+}
+
+fn pnputil_dev(arg: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["pnputil.exe".clone(), arg.clone(), VDD_INSTANCE.clone()])
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch { _ => false }
+}
+
+fn powershell(command: str) needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["powershell.exe".clone(), "-NoProfile".clone(), "-NonInteractive".clone(), "-Command".clone(), command.clone()])
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+}
+
+fn ascii_buf_len(buf: [u8; 128]) -> u64 {
+    let i: u64 = 0u64
+    while i < 128u64 {
+        if buf[i] == 0u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+fn ascii32_len(buf: [u8; 32]) -> u64 {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if buf[i] == 0u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+/// Top-level display device names (\\.\DISPLAYn) whose monitor is a MikeTheTech VDD device.
+pub fn vdd_phantoms() -> Vec<str> needs { User32 } {
+    let out: Vec<str> = Vec.new()
+    let i: u32 = 0u32
+    while i < 16u32 {
+        let dd = DisplayDeviceA { cb: 424u32, DeviceName: [0u8; 32], DeviceString: [0u8; 128], StateFlags: 0u32, DeviceID: [0u8; 128], DeviceKey: [0u8; 128] }
+        if User32.enum_display_devices_a(Option.None, i, mut dd, 0u32) == 0i32 { break }
+        let mon = DisplayDeviceA { cb: 424u32, DeviceName: [0u8; 32], DeviceString: [0u8; 128], StateFlags: 0u32, DeviceID: [0u8; 128], DeviceKey: [0u8; 128] }
+        let got = provide { std.mem.Arena } {
+            let len = ascii32_len(dd.DeviceName)
+            try {
+                let cs = std.ffi.CStr.from_bytes(dd.DeviceName[0u64..len])?
+                User32.enum_display_devices_a(Option.Some(cs), 0u32, mut mon, 0u32)
+            } catch {
+                std.Malformed { .. } => 0i32,
+            }
+        }
+        if got != 0i32 {
+            let id = std.text.from_utf8_lossy(mon.DeviceID[0u64..ascii_buf_len(mon.DeviceID)])
+            if id.contains("MTT") {
+                let name = std.text.from_utf8_lossy(dd.DeviceName[0u64..ascii32_len(dd.DeviceName)])
+                out.push(name)
+            }
+        }
+        i += 1u32
+    }
+    out
+}
+
+/// Detach every VDD phantom monitor via ChangeDisplaySettingsExA(CDS_DETACH). Returns count detached.
+pub fn vdd_detach_phantoms() -> u32 needs { User32, VddApi, K32 } {
+    let names = vdd_phantoms()
+    let n = names.len().to_u32()
+    for nm in names {
+        let ok = provide { std.mem.Arena } {
+            try {
+                let cs = std.ffi.CStr.from_str(nm)?
+                let hr = VddApi.change_display_settings_ex_a(cs, 0u64, 0u64, CDS_DETACH, 0u64)
+                hr == 0i32
+            } catch {
+                std.Malformed { .. } => false,
+            }
+        }
+        let _ = ok
+    }
+    if n > 0u32 { K32.sleep(100u32) }
+    n
 }
 
 pub fn vdd_enable() needs { std.sys.Process } {
-    let _ = std.sys.Process.run(std.sys.argv_command(["pnputil.exe".clone(), "/enable-device".clone(), VDD_INSTANCE.clone()])) catch { _ => return }
+    if pnputil_dev("/enable-device") { return }
+    powershell(r#"$d = Get-PnpDevice -FriendlyName 'Virtual Display Driver' -ErrorAction SilentlyContinue; if ($d) { Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false }"#)
 }
 
-pub fn vdd_disable() needs { std.sys.Process } {
-    let _ = std.sys.Process.run(std.sys.argv_command(["pnputil.exe".clone(), "/disable-device".clone(), VDD_INSTANCE.clone()])) catch { _ => return }
+pub fn vdd_disable() needs { std.sys.Process, User32, VddApi, K32 } {
+    let _ = vdd_detach_phantoms()
+    if pnputil_dev("/disable-device") { return }
+    powershell(r#"$d = Get-PnpDevice -FriendlyName 'Virtual Display Driver' -ErrorAction SilentlyContinue; if ($d) { Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false }"#)
 }

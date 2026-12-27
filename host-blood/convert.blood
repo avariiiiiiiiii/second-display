@@ -47,6 +47,50 @@ pub fn bgra_to_nv12(src: [u8], stride: u64, w: u64, h: u64) -> Vec<u8> {
     out
 }
 
+/// CPU BGRA -> NV12 from a raw mapped pointer (DXGI staging texture).
+pub fn bgra_to_nv12_ptr(src_ptr: u64, stride: u64, w: u64, h: u64) -> Vec<u8> needs { std.Unsafe } {
+    let p = std.ffi.Ptr<u8>.from_raw(src_ptr)
+    let out: Vec<u8> = Vec.with_capacity(w * h * 3u64 / 2u64 + 8u64)
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            let si: u64 = y * stride + x * 4u64
+            let b: i32 = p.read_at(si).to_i32()
+            let g: i32 = p.read_at(si + 1u64).to_i32()
+            let r: i32 = p.read_at(si + 2u64).to_i32()
+            let yy: i32 = ((66i32 * r + 129i32 * g + 25i32 * b + 128i32) >> 8i32) + 16i32
+            out.push(clamp_u8(yy))
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let vh: u64 = h - (h % 2u64)
+    let vw: u64 = w - (w % 2u64)
+    let yy: u64 = 0u64
+    while yy < vh {
+        let row0: u64 = yy * stride
+        let row1: u64 = (yy + 1u64) * stride
+        let xx: u64 = 0u64
+        while xx < vw {
+            let si0: u64 = row0 + xx * 4u64
+            let si1: u64 = row1 + xx * 4u64
+            let si2: u64 = row0 + (xx + 1u64) * 4u64
+            let si3: u64 = row1 + (xx + 1u64) * 4u64
+            let b: i32 = (p.read_at(si0).to_i32() + p.read_at(si1).to_i32() + p.read_at(si2).to_i32() + p.read_at(si3).to_i32()) / 4i32
+            let g: i32 = (p.read_at(si0 + 1u64).to_i32() + p.read_at(si1 + 1u64).to_i32() + p.read_at(si2 + 1u64).to_i32() + p.read_at(si3 + 1u64).to_i32()) / 4i32
+            let r: i32 = (p.read_at(si0 + 2u64).to_i32() + p.read_at(si1 + 2u64).to_i32() + p.read_at(si2 + 2u64).to_i32() + p.read_at(si3 + 2u64).to_i32()) / 4i32
+            let u: i32 = ((-38i32 * r - 74i32 * g + 112i32 * b + 128i32) >> 8i32) + 128i32
+            let v: i32 = ((112i32 * r - 94i32 * g - 18i32 * b + 128i32) >> 8i32) + 128i32
+            out.push(clamp_u8(u))
+            out.push(clamp_u8(v))
+            xx += 2u64
+        }
+        yy += 2u64
+    }
+    out
+}
+
 test "nv12 black 2x2" {
     let src: [u8; 16] = [0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8]
     let nv = bgra_to_nv12(src[0u64..16u64], 8u64, 2u64, 2u64)

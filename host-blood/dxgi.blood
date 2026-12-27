@@ -58,6 +58,10 @@ pub struct TexDesc {
 @repr(C)
 pub struct MappedSub { pub data: u64, pub row_pitch: u32, pub depth_pitch: u32 }
 
+@derive(Copy)
+@repr(C)
+pub struct PointerShapeInfo { pub shape_type: u32, pub width: u32, pub height: u32, pub pitch: u32, pub hot_x: i32, pub hot_y: i32 }
+
 pub shareable extern service Dxgi {
     fn create_dxgi_factory1(@ptr iid: [u8], mut out: PtrOut) -> i32 = "CreateDXGIFactory1";
     fn d3d11_create_device(adapter: u64, driver_type: u32, software: u64, flags: u32, @ptr levels: [u32], level_count: u32, sdk: u32, mut device: PtrOut, mut feature_level: U32Out, mut context: PtrOut) -> i32 = "D3D11CreateDevice";
@@ -76,6 +80,7 @@ pub shareable extern service ComCall {
     @indirect fn context_copy_resource(fp: u64, ctx: u64, dst: u64, src: u64) -> i32;
     @indirect fn context_map(fp: u64, ctx: u64, res: u64, sub: u32, map_type: u32, flags: u32, mut mapped: MappedSub) -> i32;
     @indirect fn context_unmap(fp: u64, ctx: u64, res: u64, sub: u32) -> i32;
+    @indirect fn get_frame_pointer_shape(fp: u64, obj: u64, size: u32, buffer: u64, mut required: U32Out, mut info: PointerShapeInfo) -> i32;
 }
 
 pub const IID_IDXGIFACTORY1: [u8; 16] = [0x78u8, 0xAE, 0x0A, 0x77, 0x6F, 0xF2, 0xBA, 0x4D, 0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87]
@@ -161,4 +166,296 @@ pub fn dxgi_capture_probe() -> CaptureResult needs { Dxgi, ComCall, std.Unsafe }
     com_release(adapter.value)
     com_release(factory.value)
     CaptureResult { hr: hr_map, data: mapped.data, pitch: mapped.row_pitch, sum: sum, width: width, height: height, copy_hr: copy_hr }
+}
+
+pub const DXGI_ERROR_WAIT_TIMEOUT: i32 = -2005270489
+pub const DXGI_ERROR_ACCESS_LOST: i32 = -2005270490
+pub const DXGI_ERROR_ACCESS_DENIED: i32 = -2005270485
+
+pub struct DxgiSession {
+    pub device: u64,
+    pub context: u64,
+    pub output1: u64,
+    pub dup: u64,
+    pub staging: u64,
+    pub shape_ptr: u64,
+    pub shape_cap: u32,
+    pub width: u32,
+    pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub cur_visible: bool,
+    pub cur_x: i32,
+    pub cur_y: i32,
+    pub cur_w: u32,
+    pub cur_h: u32,
+    pub cur_bgra: Vec<u8>,
+    pub cur_dirty: bool,
+    pub cursor_seen: bool,
+    pub mapped_active: bool,
+}
+
+fn wide_name_ascii(buf: [u16; 32]) -> str {
+    let out: Vec<u8> = Vec.new()
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let c = buf[i]
+        if c == 0u16 { break }
+        if c < 128u16 { out.push(c.to_u8()) }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn decode_shape(mut s: DxgiSession, size: u32) needs { ComCall, std.Unsafe } {
+    let ps = PointerShapeInfo { shape_type: 0u32, width: 0u32, height: 0u32, pitch: 0u32, hot_x: 0i32, hot_y: 0i32 }
+    let req = U32Out { value: 0u32 }
+    let hr = ComCall.get_frame_pointer_shape(com_slot(s.dup, 11u64), s.dup, size, s.shape_ptr, mut req, mut ps)
+    if hr < 0i32 { return }
+    let src = std.ffi.Ptr<u8>.from_raw(s.shape_ptr)
+    let w = ps.width.to_u64()
+    let pitch = ps.pitch.to_u64()
+    if ps.shape_type == 2u32 || ps.shape_type == 4u32 {
+        let h = ps.height.to_u64()
+        if w == 0u64 || h == 0u64 || w > 256u64 || h > 256u64 { return }
+        let bgra = Vec.filled(w * h * 4u64, 0u8)
+        let bv = bgra.view_of_mut()
+        let y: u64 = 0u64
+        while y < h {
+            let x: u64 = 0u64
+            while x < w {
+                let si = y * pitch + x * 4u64
+                let di = (y * w + x) * 4u64
+                let b = src.read_at(si)
+                let g = src.read_at(si + 1u64)
+                let r = src.read_at(si + 2u64)
+                let a0 = src.read_at(si + 3u64)
+                let a: u8 = if ps.shape_type == 4u32 { if a0 == 0u8 { 255u8 } else { 0u8 } } else { a0 }
+                bv[di] = b
+                bv[di + 1u64] = g
+                bv[di + 2u64] = r
+                bv[di + 3u64] = a
+                x += 1u64
+            }
+            y += 1u64
+        }
+        s.cur_w = ps.width
+        s.cur_h = ps.height
+        s.cur_bgra = bgra
+        s.cur_dirty = true
+    } else {
+        let h = ps.height.to_u64() / 2u64
+        if w == 0u64 || h == 0u64 || w > 256u64 || h > 256u64 { return }
+        let bgra = Vec.filled(w * h * 4u64, 0u8)
+        let bv = bgra.view_of_mut()
+        let y: u64 = 0u64
+        while y < h {
+            let x: u64 = 0u64
+            while x < w {
+                let bidx = x >> 3u64
+                let bit = 7u64 - (x & 7u64)
+                let and_bit = (src.read_at(y * pitch + bidx) >> bit.to_u8()) & 1u8
+                let xor_bit = (src.read_at((y + h) * pitch + bidx) >> bit.to_u8()) & 1u8
+                let di = (y * w + x) * 4u64
+                let v: u8 = if and_bit == 0u8 { if xor_bit == 1u8 { 255u8 } else { 0u8 } } else if xor_bit == 1u8 { 0u8 } else { 255u8 }
+                let a: u8 = if and_bit == 0u8 { 255u8 } else if xor_bit == 1u8 { 255u8 } else { 0u8 }
+                bv[di] = v
+                bv[di + 1u64] = v
+                bv[di + 2u64] = v
+                bv[di + 3u64] = a
+                x += 1u64
+            }
+            y += 1u64
+        }
+        s.cur_w = ps.width
+        s.cur_h = (ps.height / 2u32)
+        s.cur_bgra = bgra
+        s.cur_dirty = true
+    }
+}
+
+pub fn dxgi_open(target: str) -> Option<DxgiSession> needs { Dxgi, ComCall, K32, User32, std.Unsafe } {
+    bind_capture_desktop()
+    let factory = PtrOut { value: 0u64 }
+    if Dxgi.create_dxgi_factory1(IID_IDXGIFACTORY1[0u64..16u64], mut factory) < 0i32 || factory.value == 0u64 {
+        return Option.None
+    }
+    let chosen_adapter = 0u64
+    let chosen_output = 0u64
+    let chosen_output1 = 0u64
+    let width: u32 = 0u32
+    let height: u32 = 0u32
+    let origin_x: i32 = 0i32
+    let origin_y: i32 = 0i32
+    let ai: u32 = 0u32
+    let found: bool = false
+    while ai < 16u32 && !found {
+        let a = PtrOut { value: 0u64 }
+        let hra = ComCall.enum_adapters1(com_slot(factory.value, 12u64), factory.value, ai, mut a)
+        if hra < 0i32 || a.value == 0u64 { break }
+        let oi: u32 = 0u32
+        while oi < 16u32 && !found {
+            let o = PtrOut { value: 0u64 }
+            let hro = ComCall.adapter_enum_outputs(com_slot(a.value, 7u64), a.value, oi, mut o)
+            if hro < 0i32 || o.value == 0u64 { break }
+            let desc = OutputDesc { device_name: [0u16; 32], desktop: RectI { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, attached: 0i32, rotation: 0u32, monitor: 0u64 }
+            let _ = ComCall.output_get_desc(com_slot(o.value, 7u64), o.value, mut desc)
+            let w = (desc.desktop.right - desc.desktop.left).to_u32()
+            let h = (desc.desktop.bottom - desc.desktop.top).to_u32()
+            let name = wide_name_ascii(desc.device_name)
+            let matches = if target.len() > 0u64 { name == target } else { true }
+            if matches && w > 0u32 && h > 0u32 {
+                let o1 = PtrOut { value: 0u64 }
+                let hrq = ComCall.query_interface(com_slot(o.value, 0u64), o.value, IID_IDXGIOUTPUT1[0u64..16u64], mut o1)
+                if hrq >= 0i32 && o1.value != 0u64 {
+                    chosen_adapter = a.value
+                    chosen_output = o.value
+                    chosen_output1 = o1.value
+                    width = w
+                    height = h
+                    origin_x = desc.desktop.left
+                    origin_y = desc.desktop.top
+                    found = true
+                }
+            }
+            if !found { com_release(o.value) }
+            oi += 1u32
+        }
+        if !found { com_release(a.value) }
+        ai += 1u32
+    }
+    if !found {
+        com_release(factory.value)
+        return Option.None
+    }
+    let device = PtrOut { value: 0u64 }
+    let level = U32Out { value: 0u32 }
+    let context = PtrOut { value: 0u64 }
+    let levels: [u32; 3] = [0xB100u32, 0xB000u32, 0xA100u32]
+    let hrd = Dxgi.d3d11_create_device(chosen_adapter, 0u32, 0u64, 0x820u32, levels[0u64..3u64], 3u32, 7u32, mut device, mut level, mut context)
+    com_release(chosen_output)
+    com_release(chosen_adapter)
+    com_release(factory.value)
+    if hrd < 0i32 || device.value == 0u64 || context.value == 0u64 {
+        com_release(chosen_output1)
+        return Option.None
+    }
+    let dup = PtrOut { value: 0u64 }
+    let hrdp = ComCall.duplicate_output(com_slot(chosen_output1, 22u64), chosen_output1, device.value, mut dup)
+    if hrdp < 0i32 || dup.value == 0u64 {
+        com_release(context.value)
+        com_release(device.value)
+        com_release(chosen_output1)
+        return Option.None
+    }
+    let td = TexDesc { width: width, height: height, mip_levels: 1u32, array_size: 1u32, format: 87u32, sample_count: 1u32, sample_quality: 0u32, usage: 3u32, bind_flags: 0u32, cpu_access: 0x20000u32, misc: 0u32 }
+    let staging = PtrOut { value: 0u64 }
+    let hrst = ComCall.device_create_texture2d(com_slot(device.value, 5u64), device.value, mut td, 0u64, mut staging)
+    if hrst < 0i32 || staging.value == 0u64 {
+        com_release(dup.value)
+        com_release(context.value)
+        com_release(device.value)
+        com_release(chosen_output1)
+        return Option.None
+    }
+    let shape_ptr = K32.global_alloc(0x40u32, 65536u64)
+    Option.Some(DxgiSession {
+        device: device.value,
+        context: context.value,
+        output1: chosen_output1,
+        dup: dup.value,
+        staging: staging.value,
+        shape_ptr: shape_ptr,
+        shape_cap: 65536u32,
+        width: width,
+        height: height,
+        origin_x: origin_x,
+        origin_y: origin_y,
+        cur_visible: false,
+        cur_x: 0i32,
+        cur_y: 0i32,
+        cur_w: 0u32,
+        cur_h: 0u32,
+        cur_bgra: Vec.new(),
+        cur_dirty: false,
+        cursor_seen: false,
+        mapped_active: false,
+    })
+}
+
+pub fn dxgi_close(mut s: DxgiSession) needs { ComCall, K32, std.Unsafe } {
+    if s.mapped_active {
+        let _ = ComCall.context_unmap(com_slot(s.context, 15u64), s.context, s.staging, 0u32)
+        s.mapped_active = false
+    }
+    if s.staging != 0u64 { com_release(s.staging); s.staging = 0u64 }
+    if s.dup != 0u64 { com_release(s.dup); s.dup = 0u64 }
+    if s.context != 0u64 { com_release(s.context); s.context = 0u64 }
+    if s.device != 0u64 { com_release(s.device); s.device = 0u64 }
+    if s.output1 != 0u64 { com_release(s.output1); s.output1 = 0u64 }
+    if s.shape_ptr != 0u64 {
+        let _ = K32.global_free(s.shape_ptr)
+        s.shape_ptr = 0u64
+    }
+}
+
+/// Acquire one Desktop Duplication frame. Returns 1 when new pixels were mapped into mapped
+/// (caller converts then calls dxgi_end_frame), 0 on timeout/pointer-only/busy, negative on error.
+pub fn dxgi_grab(mut s: DxgiSession, timeout_ms: u32, mut mapped: MappedSub) -> i32 needs { ComCall, std.Unsafe } {
+    mapped.data = 0u64
+    mapped.row_pitch = 0u32
+    mapped.depth_pitch = 0u32
+    if s.dup == 0u64 {
+        let nd = PtrOut { value: 0u64 }
+        let hr = ComCall.duplicate_output(com_slot(s.output1, 22u64), s.output1, s.device, mut nd)
+        if hr < 0i32 || nd.value == 0u64 { return -3i32 }
+        s.dup = nd.value
+    }
+    let info = FrameInfo { last_present: 0i64, last_mouse: 0i64, accumulated: 0u32, rects_coalesced: 0i32, protected: 0i32, pointer_x: 0i32, pointer_y: 0i32, pointer_visible: 0i32, meta_size: 0u32, shape_size: 0u32, pad: 0u32 }
+    let resource = PtrOut { value: 0u64 }
+    let hr = ComCall.acquire_next_frame(com_slot(s.dup, 8u64), s.dup, timeout_ms, mut info, mut resource)
+    if hr < 0i32 {
+        if hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_ACCESS_DENIED {
+            com_release(s.dup)
+            s.dup = 0u64
+            return -2i32
+        }
+        if hr == DXGI_ERROR_WAIT_TIMEOUT { return 0i32 }
+        return -1i32
+    }
+    if info.last_mouse != 0i64 {
+        s.cursor_seen = true
+        s.cur_visible = info.pointer_visible != 0i32
+        s.cur_x = info.pointer_x
+        s.cur_y = info.pointer_y
+        if info.shape_size > 0u32 && info.shape_size <= s.shape_cap && s.shape_ptr != 0u64 {
+            decode_shape(mut s, info.shape_size)
+        }
+    }
+    let got = 0i32
+    if info.last_present != 0i64 && info.accumulated > 0u32 && resource.value != 0u64 {
+        let tex = PtrOut { value: 0u64 }
+        let hrq = ComCall.query_interface(com_slot(resource.value, 0u64), resource.value, IID_ID3D11TEXTURE2D[0u64..16u64], mut tex)
+        if hrq >= 0i32 && tex.value != 0u64 {
+            let cp = ComCall.context_copy_resource(com_slot(s.context, 47u64), s.context, s.staging, tex.value)
+            com_release(tex.value)
+            if cp >= 0i32 {
+                let hr_map = ComCall.context_map(com_slot(s.context, 14u64), s.context, s.staging, 0u32, 1u32, 0u32, mut mapped)
+                if hr_map >= 0i32 && mapped.data != 0u64 {
+                    s.mapped_active = true
+                    got = 1i32
+                }
+            }
+        }
+    }
+    let _ = ComCall.release_frame(com_slot(s.dup, 14u64), s.dup)
+    if resource.value != 0u64 { com_release(resource.value) }
+    got
+}
+
+pub fn dxgi_end_frame(mut s: DxgiSession) needs { ComCall, std.Unsafe } {
+    if s.mapped_active {
+        let _ = ComCall.context_unmap(com_slot(s.context, 15u64), s.context, s.staging, 0u32)
+        s.mapped_active = false
+    }
 }

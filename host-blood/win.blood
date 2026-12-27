@@ -69,6 +69,22 @@ pub struct ProcessMemoryCounters {
 
 @derive(Copy)
 @repr(C)
+pub struct CursorInfo {
+    pub cb_size: u32,
+    pub flags: u32,
+    pub h_cursor: u64,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub struct CursorPos {
+    pub visible: bool,
+    pub x: i32,
+    pub y: i32,
+}
+
+@derive(Copy)
+@repr(C)
 pub struct DisplayDeviceA {
     cb: u32,
     DeviceName: [u8; 32],
@@ -95,6 +111,8 @@ pub shareable extern service K32 {
     fn sleep(ms: u32) = "Sleep";
     fn get_module_file_name_a(module: u64, @ptr mut buf: [u8], size: u32) -> u32 = "GetModuleFileNameA";
     fn is_user_an_admin() -> i32 = "IsUserAnAdmin";
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc";
+    fn global_free(mem: u64) -> u64 = "GlobalFree";
 }
 
 pub shareable extern service User32 {
@@ -104,6 +122,7 @@ pub shareable extern service User32 {
     fn send_input(count: u32, @ptr inputs: [u8], size: i32) -> u32 = "SendInput";
     fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics";
     fn message_box_a(hwnd: u64, text: std.ffi.CStr, caption: std.ffi.CStr, flags: u32) -> i32 = "MessageBoxA";
+    fn get_cursor_info(mut ci: CursorInfo) -> i32 = "GetCursorInfo";
 }
 
 pub shareable extern service Shell32 {
@@ -150,6 +169,8 @@ pub fn self_exe_path() -> str needs { K32 } {
 
 pub shareable extern service Ws2 {
     fn send(s: u64, @ptr buf: [u8], len: i32, flags: i32) -> i32 = "send";
+    fn recv(s: u64, @ptr mut buf: [u8], len: i32, flags: i32) -> i32 = "recv";
+    fn shutdown(s: u64, how: i32) -> i32 = "shutdown";
 }
 
 pub struct MonitorEntry {
@@ -157,6 +178,7 @@ pub struct MonitorEntry {
     pub desc: str,
     pub id: str,
     pub active: bool,
+    pub primary: bool,
 }
 
 fn fixed_cstr_len(buf: [u8; 128]) -> u64 {
@@ -202,7 +224,7 @@ pub fn enum_monitors() -> Vec<MonitorEntry> needs { User32 } {
             let mname = std.text.from_utf8_lossy(mon.DeviceName[0u64..buf32_len(mon.DeviceName)])
             let mdesc = std.text.from_utf8_lossy(mon.DeviceString[0u64..fixed_cstr_len(mon.DeviceString)])
             let mid = std.text.from_utf8_lossy(mon.DeviceID[0u64..fixed_cstr_len(mon.DeviceID)])
-            out.push(MonitorEntry { name: mname, desc: mdesc, id: mid, active: (mon.StateFlags & 1u32) != 0u32 })
+            out.push(MonitorEntry { name: mname, desc: mdesc, id: mid, active: (mon.StateFlags & 1u32) != 0u32, primary: (dd.StateFlags & 4u32) != 0u32 })
             j += 1u32
         }
         let _ = ddesc
@@ -217,4 +239,44 @@ pub fn has_vdd_monitor() -> bool needs { User32 } {
         if m.id.contains("MTT") { return true }
     }
     false
+}
+
+fn base_display_name(name: str) -> str {
+    let p = name.find(r#"\Monitor"#) ?? name.len()
+    if p == 0u64 { return name.clone() }
+    name[0u64..p].clone()
+}
+
+pub fn pick_capture_target() -> str needs { User32 } {
+    let mons = enum_monitors()
+    for m in mons {
+        if m.active && m.id.contains("MTT") { return base_display_name(m.name) }
+    }
+    for m in mons {
+        if m.active && m.primary { return base_display_name(m.name) }
+    }
+    for m in mons {
+        if m.active { return base_display_name(m.name) }
+    }
+    ""
+}
+
+pub fn has_vdd_phantom() -> bool needs { User32 } {
+    for m in enum_monitors() {
+        if m.id.contains("MTT") { return true }
+    }
+    false
+}
+
+pub fn cursor_win32(origin_x: i32, origin_y: i32) -> CursorPos needs { User32 } {
+    let ci = CursorInfo { cb_size: 24u32, flags: 0u32, h_cursor: 0u64, x: 0i32, y: 0i32 }
+    let ok = User32.get_cursor_info(mut ci)
+    if ok == 0i32 { return CursorPos { visible: false, x: 0i32, y: 0i32 } }
+    CursorPos { visible: (ci.flags & 1u32) != 0u32, x: ci.x - origin_x, y: ci.y - origin_y }
+}
+
+test "base display name strips monitor suffix" {
+    assert base_display_name(r#"\\.\DISPLAY1\Monitor0"#) == r#"\\.\DISPLAY1"#
+    assert base_display_name(r#"\\.\DISPLAY12\Monitor3"#) == r#"\\.\DISPLAY12"#
+    assert base_display_name(r#"\\.\DISPLAY1"#) == r#"\\.\DISPLAY1"#
 }

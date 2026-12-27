@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         return 0u8
     }
     if arg0 == "--auto" {
-        return provide { Ws2 } { provide { User32 } { auto_run()? } }
+        return provide { std.Unsafe } { provide { K32 } { provide { Dxgi } { provide { ComCall } { provide { Mf } { provide { MfCall } { provide { VddApi } { provide { TrayApi } { provide { TraySym } { provide { Ws2 } { provide { User32 } { auto_run()? } } } } } } } } } } }
     }
     if arg0 == "--dxgi-test" {
         let n = provide { std.Unsafe } { provide { Dxgi } { provide { ComCall } { dxgi_probe() } } }
@@ -42,10 +42,33 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         std.sys.Stdio.write_out("capture hr=${v.hr} copy_hr=${v.copy_hr} data=${v.data} pitch=${v.pitch} sum=${v.sum} ${v.width}x${v.height}\n")?
         return 0u8
     }
+    if arg0 == "--vdd-test" {
+        let names = provide { User32 } { vdd_phantoms() }
+        let detached = provide { std.Unsafe } { provide { K32 } { provide { User32 } { provide { VddApi } { vdd_detach_phantoms() } } } }
+        std.sys.Stdio.write_out("vdd phantoms=${names.len()} detached=${detached} vdd_instance=${VDD_INSTANCE}\n")?
+        return 0u8
+    }
+    if arg0 == "--tray-test" {
+        let targ = std.sys.Env.arg(1u64) ?? "1"
+        let tsecs = std.num.parse_u64(targ.trim()) ?? 1u64
+        return provide { TrayApi } { provide { TraySym } { run_tray_test(tsecs)? } }
+    }
+    if arg0 == "--listen-stream-test" {
+        let sarg = std.sys.Env.arg(1u64) ?? "3"
+        let secs = std.num.parse_u64(sarg.trim()) ?? 3u64
+        return provide { std.Unsafe } { provide { K32 } { provide { Dxgi } { provide { ComCall } { provide { Mf } { provide { MfCall } { provide { TrayApi } { provide { Ws2 } { provide { User32 } { run_stream_test(secs)? } } } } } } } } }
+    }
     if arg0 == "--listen-test" {
         let pings = std.sys.Env.arg(1u64) ?? "2"
         let n = std.num.parse_u64(pings.trim()) ?? 2u64
         return run_listen_session(n)?
+    }
+    if arg0 == "--selftest-hevc" {
+        let farg = std.sys.Env.arg(1u64) ?? "12"
+        let nf = std.num.parse_u64(farg.trim()) ?? 12u64
+        let r = provide { std.Unsafe } { provide { Mf } { provide { MfCall } { hevc_selftest(nf) } } }
+        std.sys.Stdio.write_out("hevc selftest ok=${r.ok} stage=${r.stage} hr=${r.hr} mft_count=${r.mft_count} hw=${r.used_hw} frames=${r.frames} bytes=${r.bytes} keyframes=${r.keyframes} first_key_pts=${r.first_key_pts} last_pts=${r.last_pts} faulted=${r.faulted} fail_where=${r.fail_where} fail_hr=${r.fail_hr}\n")?
+        if r.ok { return 0u8 } else { return 1u8 }
     }
     if arg0 == "--probe" {
         let adm = provide { Shell32 } { is_admin() }

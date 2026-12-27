@@ -1,0 +1,328 @@
+namespace blood_host
+
+@repr(C)
+pub struct WndClassA {
+    pub style: u32,
+    pub lpfn_wnd_proc: u64,
+    pub cb_cls_extra: i32,
+    pub cb_wnd_extra: i32,
+    pub h_instance: u64,
+    pub h_icon: u64,
+    pub h_cursor: u64,
+    pub h_br_background: u64,
+    pub lpsz_menu_name: u64,
+    pub lpsz_class_name: u64,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct PointI { pub x: i32, pub y: i32 }
+
+@derive(Copy)
+@repr(C)
+pub struct Msg {
+    pub hwnd: u64,
+    pub message: u32,
+    pub w_param: u64,
+    pub l_param: i64,
+    pub time: u32,
+    pub pt_x: i32,
+    pub pt_y: i32,
+}
+
+@repr(C)
+pub struct NotifyIconDataW {
+    pub cb_size: u32,
+    pub hwnd: u64,
+    pub uid: u32,
+    pub u_flags: u32,
+    pub callback_message: u32,
+    pub h_icon: u64,
+    pub sz_tip: [u16; 128],
+    pub dw_state: u32,
+    pub dw_state_mask: u32,
+    pub sz_info: [u16; 256],
+    pub u_version: u32,
+    pub sz_info_title: [u16; 64],
+    pub dw_info_flags: u32,
+    pub guid_item: [u8; 16],
+    pub h_balloon_icon: u64,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct TrayArgs { pub enabled: u32 }
+
+pub shareable extern service TrayApi {
+    fn get_module_handle_a(name: u64) -> u64 = "GetModuleHandleA";
+    fn register_class_a(wc: WndClassA) -> u16 = "RegisterClassA";
+    fn create_window_ex_a(ex_style: u32, class_name: std.ffi.CStr, window_name: std.ffi.CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA";
+    fn def_window_proc_a(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 = "DefWindowProcA";
+    fn get_message_a(mut msg: Msg, hwnd: u64, min: u32, max: u32) -> i32 = "GetMessageA";
+    fn translate_message(msg: Msg) -> i32 = "TranslateMessage";
+    fn dispatch_message_a(msg: Msg) -> i64 = "DispatchMessageA";
+    fn post_quit_message(code: i32) = "PostQuitMessage";
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
+    fn create_popup_menu() -> u64 = "CreatePopupMenu";
+    fn append_menu_a(menu: u64, flags: u32, id: u64, text: std.ffi.CStr) -> i32 = "AppendMenuA";
+    fn track_popup_menu_ex(menu: u64, flags: u32, x: i32, y: i32, hwnd: u64, params: u64) -> i32 = "TrackPopupMenuEx";
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn get_cursor_pos(mut pt: PointI) -> i32 = "GetCursorPos";
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    fn shell_notify_icon_w(msg: u32, data: NotifyIconDataW) -> i32 = "Shell_NotifyIconW";
+    fn load_icon_a(instance: u64, name: u64) -> u64 = "LoadIconA";
+    fn get_prop_a(hwnd: u64, name: std.ffi.CStr) -> u64 = "GetPropA";
+    fn set_prop_a(hwnd: u64, name: std.ffi.CStr, data: u64) -> i32 = "SetPropA";
+    fn find_window_a(class_name: std.ffi.CStr, title: std.ffi.CStr) -> u64 = "FindWindowA";
+    fn post_message_a(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i32 = "PostMessageA";
+    fn send_message_a(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 = "SendMessageA";
+}
+
+pub shareable extern service TraySym {
+    @c_symbol("blood_tray_wndproc")
+    fn wndproc_addr() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+}
+
+pub const WM_TRAY_CALLBACK: u32 = 0x8001u32
+pub const WM_APP_POLL: u32 = 0x8002u32
+pub const WM_APP_ENABLED: u32 = 0x8003u32
+pub const WM_APP_SET_ENABLED: u32 = 0x8004u32
+pub const IDM_ENABLED: u32 = 1001u32
+pub const IDM_DISABLED: u32 = 1002u32
+pub const IDM_QUIT: u32 = 1003u32
+pub const NIM_ADD: u32 = 0u32
+pub const NIM_MODIFY: u32 = 1u32
+pub const NIM_DELETE: u32 = 2u32
+pub const NIM_SETVERSION: u32 = 4u32
+pub const NIF_MESSAGE: u32 = 1u32
+pub const NIF_ICON: u32 = 2u32
+pub const NIF_TIP: u32 = 4u32
+pub const NOTIFYICON_VERSION_4: u32 = 4u32
+pub const NID_SIZE: u32 = 976u32
+
+fn make_tip(enabled: bool) -> [u16; 128] {
+    let out: [u16; 128] = [0u16; 128]
+    let text = if enabled { "SecondDisplay: enabled (second display active)" } else { "SecondDisplay: disabled (second display off)" }
+    let i: u64 = 0u64
+    for c in text.chars() {
+        if i < 127u64 { out[i] = c.to_u16() }
+        i += 1u64
+    }
+    out
+}
+
+fn make_nid(hwnd: u64, icon: u64, flags: u32, enabled: bool) -> NotifyIconDataW {
+    NotifyIconDataW {
+        cb_size: NID_SIZE,
+        hwnd: hwnd,
+        uid: 1u32,
+        u_flags: flags,
+        callback_message: WM_TRAY_CALLBACK,
+        h_icon: icon,
+        sz_tip: make_tip(enabled),
+        dw_state: 0u32,
+        dw_state_mask: 0u32,
+        sz_info: [0u16; 256],
+        u_version: 0u32,
+        sz_info_title: [0u16; 64],
+        dw_info_flags: 0u32,
+        guid_item: [0u8; 16],
+        h_balloon_icon: 0u64,
+    }
+}
+
+fn tray_refresh_tip(hwnd: u64, enabled: bool) needs { TrayApi } {
+    let icon = TrayApi.get_prop_a(hwnd, c"sd_icon")
+    let nid = make_nid(hwnd, icon, NIF_TIP, enabled)
+    let _ = TrayApi.shell_notify_icon_w(NIM_MODIFY, nid)
+}
+
+fn tray_menu_command(hwnd: u64, id: u32) needs { TrayApi } {
+    if id == IDM_ENABLED {
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_enabled", 1u64)
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_cmd", 1u64)
+        tray_refresh_tip(hwnd, true)
+    } else if id == IDM_DISABLED {
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_enabled", 0u64)
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_cmd", 2u64)
+        tray_refresh_tip(hwnd, false)
+    } else if id == IDM_QUIT {
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_cmd", 3u64)
+    }
+}
+
+fn tray_show_menu(hwnd: u64) needs { TrayApi } {
+    let menu = TrayApi.create_popup_menu()
+    if menu == 0u64 { return }
+    let enabled = TrayApi.get_prop_a(hwnd, c"sd_enabled") != 0u64
+    let on_flags: u32 = if enabled { 8u32 } else { 0u32 }
+    let off_flags: u32 = if enabled { 0u32 } else { 8u32 }
+    let _ = TrayApi.append_menu_a(menu, on_flags, IDM_ENABLED.to_u64(), c"Enable second display")
+    let _ = TrayApi.append_menu_a(menu, off_flags, IDM_DISABLED.to_u64(), c"Disable second display")
+    let _ = TrayApi.append_menu_a(menu, 0x800u32, 0u64, c"")
+    let _ = TrayApi.append_menu_a(menu, 0u32, IDM_QUIT.to_u64(), c"Quit")
+    let pt = PointI { x: 0i32, y: 0i32 }
+    let _ = TrayApi.get_cursor_pos(mut pt)
+    let _ = TrayApi.set_foreground_window(hwnd)
+    let cmd = TrayApi.track_popup_menu_ex(menu, 0x2u32 | 0x100u32 | 0x80u32, pt.x, pt.y, hwnd, 0u64)
+    let _ = TrayApi.destroy_menu(menu)
+    if cmd > 0i32 {
+        tray_menu_command(hwnd, cmd.to_u32())
+    }
+}
+
+@c_fn("blood_tray_wndproc")
+fn tray_wndproc(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 needs { TrayApi } {
+    if msg == 0x0001u32 { // WM_CREATE
+        let icon = TrayApi.load_icon_a(0u64, 32512u64)
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_icon", icon)
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_enabled", 1u64)
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_cmd", 0u64)
+        let nid = make_nid(hwnd, icon, NIF_MESSAGE | NIF_ICON | NIF_TIP, true)
+        let _ = TrayApi.shell_notify_icon_w(NIM_ADD, nid)
+        let nid_ver = make_nid(hwnd, icon, 0u32, true)
+        let _ = TrayApi.shell_notify_icon_w(NIM_SETVERSION, nid_ver)
+        return 0i64
+    }
+    if msg == WM_TRAY_CALLBACK {
+        let event = (lp.to_u64() & 0xFFFFu64).to_u32()
+        if event == 0x0205u32 || event == 0x007Bu32 {
+            tray_show_menu(hwnd)
+        } else if event == 0x0203u32 { // WM_LBUTTONDBLCLK toggles enabled
+            let cur = TrayApi.get_prop_a(hwnd, c"sd_enabled") != 0u64
+            if cur { tray_menu_command(hwnd, IDM_DISABLED) } else { tray_menu_command(hwnd, IDM_ENABLED) }
+        }
+        return 0i64
+    }
+    if msg == 0x0111u32 { // WM_COMMAND
+        tray_menu_command(hwnd, (wp & 0xFFFFu64).to_u32())
+        return 0i64
+    }
+    if msg == WM_APP_POLL {
+        let cmd = TrayApi.get_prop_a(hwnd, c"sd_cmd")
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_cmd", 0u64)
+        return cmd.to_i64()
+    }
+    if msg == WM_APP_ENABLED {
+        return if TrayApi.get_prop_a(hwnd, c"sd_enabled") != 0u64 { 1i64 } else { 0i64 }
+    }
+    if msg == WM_APP_SET_ENABLED {
+        let en = wp != 0u64
+        let _ = TrayApi.set_prop_a(hwnd, c"sd_enabled", if en { 1u64 } else { 0u64 })
+        tray_refresh_tip(hwnd, en)
+        return 0i64
+    }
+    if msg == 0x0002u32 { // WM_DESTROY
+        let nid = make_nid(hwnd, 0u64, 0u32, false)
+        let _ = TrayApi.shell_notify_icon_w(NIM_DELETE, nid)
+        TrayApi.post_quit_message(0i32)
+        return 0i64
+    }
+    TrayApi.def_window_proc_a(hwnd, msg, wp, lp)
+}
+
+fn tray_thread(move a: TrayArgs) needs { TrayApi, TraySym } {
+    let hinstance = TrayApi.get_module_handle_a(0u64)
+    let wp_raw = std.ffi.CFn.raw(TraySym.wndproc_addr())
+    let wc = WndClassA {
+        style: 0u32,
+        lpfn_wnd_proc: wp_raw,
+        cb_cls_extra: 0i32,
+        cb_wnd_extra: 0i32,
+        h_instance: hinstance,
+        h_icon: 0u64,
+        h_cursor: 0u64,
+        h_br_background: 0u64,
+        lpsz_menu_name: std.ffi.CStr.as_ptr(c""),
+        lpsz_class_name: std.ffi.CStr.as_ptr(c"SecondDisplayTray"),
+    }
+    let _ = TrayApi.register_class_a(wc)
+    let hwnd = TrayApi.create_window_ex_a(0u32, c"SecondDisplayTray", c"SecondDisplay", 0x80000000u32, 0i32, 0i32, 0i32, 0i32, 0u64, 0u64, hinstance, 0u64)
+    if hwnd == 0u64 { return }
+    if a.enabled == 0u32 {
+        let _ = TrayApi.send_message_a(hwnd, WM_APP_SET_ENABLED, 0u64, 0i64)
+    }
+    let msg = Msg { hwnd: 0u64, message: 0u32, w_param: 0u64, l_param: 0i64, time: 0u32, pt_x: 0i32, pt_y: 0i32 }
+    while TrayApi.get_message_a(mut msg, 0u64, 0u32, 0u32) > 0i32 {
+        let _ = TrayApi.translate_message(msg)
+        let _ = TrayApi.dispatch_message_a(msg)
+    }
+}
+
+pub fn tray_start(enabled: bool) -> std.sys.Thread<()> needs { TrayApi, TraySym, std.sys.Threads, std.sys.Clock } {
+    let args = TrayArgs { enabled: if enabled { 1u32 } else { 0u32 } }
+    loop (n: u64 = 0u64) {
+        match std.sys.Thread.spawn(args, { move a => tray_thread(move a) }) {
+            .Ok(t) => break t,
+            .Err(_) => {
+                std.time.sleep(std.time.Duration { ns: 100_000_000i64 })
+                continue(n + 1u64)
+            },
+        }
+    }
+}
+
+pub fn tray_find_window() -> u64 needs { TrayApi } {
+    TrayApi.find_window_a(c"SecondDisplayTray", c"SecondDisplay")
+}
+
+pub fn tray_wait_window() -> u64 needs { TrayApi, std.sys.Clock } {
+    let tries: u32 = 0u32
+    while tries < 100u32 {
+        let h = tray_find_window()
+        if h != 0u64 { return h }
+        std.time.sleep(std.time.Duration { ns: 20_000_000i64 })
+        tries += 1u32
+    }
+    0u64
+}
+
+pub fn tray_poll(hwnd: u64) -> u32 needs { TrayApi } {
+    if hwnd == 0u64 { return 0u32 }
+    let r = TrayApi.send_message_a(hwnd, WM_APP_POLL, 0u64, 0i64)
+    if r > 0i64 { r.to_u32() } else { 0u32 }
+}
+
+pub fn tray_set_enabled(hwnd: u64, enabled: bool) needs { TrayApi } {
+    if hwnd == 0u64 { return }
+    let _ = TrayApi.send_message_a(hwnd, WM_APP_SET_ENABLED, if enabled { 1u64 } else { 0u64 }, 0i64)
+}
+
+pub fn tray_stop(hwnd: u64) needs { TrayApi } {
+    if hwnd == 0u64 { return }
+    let _ = TrayApi.post_message_a(hwnd, 0x0010u32, 0u64, 0i64)
+}
+
+/// --tray-test: start tray, simulate menu commands through WndProc, verify state/poll/quit.
+pub fn run_tray_test(secs: u64) -> u8 needs { std.sys.Stdio, TrayApi, TraySym, std.sys.Threads, std.sys.Clock } fails { std.sys.IoError } {
+    let th = tray_start(true)
+    defer std.sys.Thread.join(move th)
+    let hwnd = tray_wait_window()
+    if hwnd == 0u64 {
+        std.sys.Stdio.write_out("TRAY-TEST failed: window not created\n")?
+        return 1u8
+    }
+    std.sys.Stdio.write_out("TRAY-TEST hwnd=${hwnd} icon_added=true\n")?
+    let _ = TrayApi.send_message_a(hwnd, 0x0111u32, IDM_DISABLED.to_u64(), 0i64)
+    let c1 = tray_poll(hwnd)
+    let e1 = TrayApi.send_message_a(hwnd, WM_APP_ENABLED, 0u64, 0i64)
+    let _ = TrayApi.send_message_a(hwnd, 0x0111u32, IDM_ENABLED.to_u64(), 0i64)
+    let c2 = tray_poll(hwnd)
+    let e2 = TrayApi.send_message_a(hwnd, WM_APP_ENABLED, 0u64, 0i64)
+    let wait: u64 = secs * 10u64
+    while wait > 0u64 {
+        std.time.sleep(std.time.Duration { ns: 100_000_000i64 })
+        wait -= 1u64
+    }
+    let _ = TrayApi.send_message_a(hwnd, 0x0111u32, IDM_QUIT.to_u64(), 0i64)
+    let c3 = tray_poll(hwnd)
+    tray_stop(hwnd)
+    let tries: u32 = 0u32
+    while tray_find_window() != 0u64 && tries < 100u32 {
+        std.time.sleep(std.time.Duration { ns: 20_000_000i64 })
+        tries += 1u32
+    }
+    let ok = c1 == 2u32 && e1 == 0i64 && c2 == 1u32 && e2 == 1i64 && c3 == 3u32 && tray_find_window() == 0u64
+    std.sys.Stdio.write_out("TRAY-TEST ok=${ok} disable_cmd=${c1} enabled_after_disable=${e1} enable_cmd=${c2} enabled_after_enable=${e2} quit_cmd=${c3} window_closed=${tray_find_window() == 0u64}\n")?
+    if ok { 0u8 } else { 1u8 }
+}
