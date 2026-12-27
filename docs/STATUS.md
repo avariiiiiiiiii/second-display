@@ -903,3 +903,30 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - `--auto` с реальным планшетом/VDD не проверялся end-to-end: планшет в `Screen is off / asleep`.
 
 Осталось: установщик/упаковка, end-to-end `--auto` с реальным планшетом и включённым VDD, адаптивный fps, GPU zero-copy конвертация, принудительные периодические keyframe, полный паритет key/scroll.
+
+
+## 2026-12-27: host-blood milestone 5 — input parity, periodic keyframes, fps/bitrate, installer + CI
+
+Код и упаковка: коммит `bf7dea6` (`bf7dea67e19f96430f699f93941dce1a21fa39e0`).
+
+Сделано:
+- **Ввод (`input.blood`, `orchestrator.blood`)**: полный паритет с host-rs/host-zig:
+  - таблица Android keycode -> (VK, PS/2 set-1 scancode, extended) для A-Z, 0-9, F1-F12, numpad, стрелок, Home/End/Page/Insert/Delete, L/R-модификаторов, пунктуации и numpad-операторов;
+  - пакет KEY (0x22) с `metaState` и опциональным evdev `scanCode`: синтетические Shift/Alt/Ctrl/Meta нажимаются под аккорд и отпускаются на key-up; fallback по evdev scancode (обычная и extended-таблицы);
+  - `SendInput` с `KEYEVENTF_SCANCODE` + `KEYEVENTF_EXTENDEDKEY`; SCROLL (0x21) deltaX/deltaY -> `MOUSEEVENTF_WHEEL`/`MOUSEEVENTF_HWHEEL` (120 за щелчок); TOUCH (0x20) в реальный прямоугольник захвата (размеры/начало из состояния, clamp 0..1);
+  - учёт нажатых клавиш по Android-коду; `release_all_keys()` при отключении отпускает все клавиши, синтетические модификаторы и ЛКМ (нет «залипших» клавиш/драга). 8 тестов ввода + 1 тест SCROLL-полезной нагрузки.
+- **Периодический keyframe и восстановление (`hevc.blood`, `orchestrator.blood`)**:
+  - QI `ICodecAPI`, установка `AVEncMPVGOPSize` и запрос `AVEncVideoForceKeyFrame` каждые 2 с; таймаут 1.5 с без нового IDR -> пересоздание энкодера; watchdog зависания 6 с; ретраи открытия (3 попытки по 200 мс); пересоздание при fault/timeout с сохранением сессии; новый клиент/сессия всегда получает свежий энкодер (первый кадр — IDR); в `STREAM-TEST` добавлены `rebuilds=` и `kf_forced=`.
+  - На Intel hardware MFT `SetValue(ForceKeyFrame/GOP)` вернул S_OK, но новый IDR не вышел — периодичность гарантирует fallback-пересоздание (подтверждено: за 5 с `keyframes=2 rebuilds=1 kf_forced=2`, без fault).
+- **Опции (`options.blood`, `main.blood`, `net.blood`, `orchestrator.blood`)**: `--fps N|auto`, `--max-fps N`, `--bitrate N` (12..20 Мбит/с); дефолты безопасные: adaptive, максимум 30 fps, 12 Мбит/с. В adaptive fps берётся из refresh в HELLO и зажимается в `[min(15,max-fps), max-fps]`; READY несёт выбранный fps. 3 теста опций.
+- **GPU zero-copy DXGI→VPP→NV12→MFT**: не реализовано (слишком большой объём за один проход), рабочий CPU-путь BGRA→NV12 сохранён и не тронут; ограничение задокументировано в README/STATUS.
+- **Упаковка**: `installer/SecondDisplay-Blood.iss` (Inno Setup 6, RU/EN, `HostExeName=SecondDisplay.Host.Blood.exe`, `TaskName=SecondDisplayHostBlood`, автозапуск, `-RegisterTask`, `-PushApk`, `-UnregisterTask -PurgeLogs`, уникальный AppId `{5B8E2D41-9C7A-4F63-A1D4-7E2C9B6F3A85}`, `--auto`); `scripts/build-installers.ps1` — 7 целей (Asm, HolyC, CSharp, Rust, Native-Rust, Zig, Blood), дефолт версии 1.2.0, поиск компилятора Blood в `%LOCALAPPDATA%\Programs\Blood\bin\blood.exe` или PATH с явной ошибкой при отсутствии, сборка `build\host-blood\SecondDisplay.Host.Blood.exe`.
+  - Собран `releases\SecondDisplay-Blood-Setup-1.2.0.exe`: **9 070 436 байт (8,65 МБ)**, RU/EN, SHA256 `cddc08d3849c22e0a8e2c3ea15e4269373315885fd0f9cdc574d6bd286a6d241`. Остальные установщики в `releases\` оставлены версии 1.1.0 (локально не пересобирались).
+- **CI (`.github/workflows/ci.yml`)**: установка Blood 0.0.25 (zip `blood-0.0.25-windows-x86_64.zip` с GitHub, проверка SHA256 `5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914`, распаковка в `%LOCALAPPDATA%\Programs\Blood`), шаг `blood check` / `blood test` / `blood build` + `--version`, сборка всех 7 установщиков `-Version 1.2.0`, выгрузка `seconddisplay-windows-1.2.0`; YAML проверен парсером (`jobs=['build-windows']`, 15 шагов). Пуш в `main` запускает CI.
+- **Тесты/смоук**: `blood check` — ok; `blood test` — **24/24**; `blood build blood_host.main -o host-blood.exe` — ok; `host-blood\smoke.ps1` — **SMOKE OK** (`--version` -> `host-blood 1.2.0`, `--probe`, `--dxgi-test` -> 2 адаптера, `--dxgi-capture-test` hr=0 copy_hr=0 1920x1080, `--vdd-test` phantoms=0, `--selftest-hevc 12` ok=true hw=true frames=12 bytes=14779 keyframes=1 first_key_pts=0, `--tray-test` ok=true, `--listen-test` READY 1920x1280@30, `--listen-stream-test 5` -> `frames=107 bytes=3975852 keyframes=2 rebuilds=1 kf_forced=2 cursors=38 pings=2 enc_fault=0 cap_err=0 enc_hr=0`, `--listen-stream-test 2 --fps 15 --bitrate 16` -> READY 1920x1080@15, `frames=20 keyframes=1`).
+
+Остаётся / заблокировано:
+- GPU zero-copy DXGI→VPP→NV12→MFT (MFCreateDXGISurfaceBuffer) — не реализовано, оставлен рабочий CPU-путь.
+- End-to-end `--auto` с реальным планшетом/VDD: планшет рапортует «Screen is off / asleep»; живой планшет/VDD/scheduled tasks не трогались.
+- Adaptive fps выбирается по HELLO refresh на старте сессии (без CONFIG 0x30 на лету, фаза 2).
+- ICodecAPI ForceKeyFrame/GOP на Intel MFT не даёт IDR, поэтому периодический keyframe сейчас обеспечивается fallback-пересозданием энкодера (1.5 с таймаут).
