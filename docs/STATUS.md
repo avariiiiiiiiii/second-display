@@ -879,3 +879,27 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 
 - `convert.blood`: CPU-конвертация BGRA→NV12 (BT.601 limited range, 2×2 box UV), как в `host-native-rs/src/convert.rs`; 2 теста (чёрный/белый 2×2).
 - `blood test` — 11/11, `blood check`/build ok.
+
+
+## 2026-12-27: host-blood milestone 4 — live pipeline, encoder, cursor, tray, VDD
+
+Коммит реализации: `b46d7ed` (host-blood: live DXGI->NV12->HEVC pipeline, cursor packets, VDD detach/debounce, tray icon).
+
+Что сделано (всё на Blood, FFI/COM через существующий `@indirect` слой, без C-шимов):
+- `hevc.blood`: Media Foundation HEVC-энкодер — `MFStartup`, `MFTEnumEx` (hardware HEVC + fallback `MFT_ENUM_FLAG_ALL`), `ActivateObject`, async unlock + low latency, output HEVC media type (frame size/fps/avg bitrate 12 Мбит/с), input NV12, `GetOutputStreamInfo`, QI `IMFMediaEventGenerator`, `ProcessMessage`/`GetEvent`/`ProcessInput`/`ProcessOutput`, `MFCreateMemoryBuffer`/`MFCreateSample`, детект keyframe Annex-B, shutdown/release. `--selftest-hevc 12`: `hw=true mft_count=2 frames=12 bytes=14779 keyframes=1 first_key_pts=0 last_pts=366663`.
+- `orchestrator.blood`: живой конвейер захват → CPU BGRA→NV12 → HEVC → VIDEO (0x10: PTS µs + keyframe) с PING-потоком, CURSOR (0x11: visible/x/y/w/h/BGRA) при изменении, сериализация отправки через `Shared<Mutex<u32>>`, READY с реальными размерами захвата. `--listen-stream-test 3` (локальный TCP-клиент): `READY=1920x1080@30 codec=2`, 74 VIDEO-пакета за 3 с (~24.7 fps), 1 keyframe, cursor-пакет с BGRA 9216 байт (48x48), PING, `enc_fault=0 cap_err=0`.
+- `dxgi.blood`: постоянная `DxgiSession` (выбор MTT-монитора VDD, иначе primary), захват кадров, re-duplicate при ACCESS_LOST, декодирование формы курсора `GetFramePointerShape` (color/masked/mono) + `GetCursorInfo` fallback.
+- `vdd.blood`: поиск MTT-фантомов `EnumDisplayDevicesA`, отсоединение `ChangeDisplaySettingsExA(CDS_DETACH)`, fallback `powershell Enable/Disable-PnpDevice`; в `--auto` debounce 2 опроса (стабильный планшет 2 опроса, пропажа 2 опроса → детач/disable VDD), `vdd_disable` после сессии.
+- `tray.blood`: Win32 трей (`@c_fn` WndProc + `@c_symbol` CFn, `RegisterClassA`/`CreateWindowExA`/`GetMessageA`/`DispatchMessageA` в потоке, `Shell_NotifyIconW`, меню Enable/Disable с галочкой + Quit, двойной клик). `--tray-test 1`: `ok=true disable_cmd=2 enabled_after_disable=0 enable_cmd=1 enabled_after_enable=1 quit_cmd=3 window_closed=true`.
+- `protocol.blood`: `build_cursor` (0x11) + тест; `convert.blood`: `bgra_to_nv12_ptr`; `win.blood`: `pick_capture_target`, `has_vdd_phantom`, `cursor_win32`, тест base display name.
+- `smoke.ps1`: check + test + build + живые проверки (probe/dxgi/vdd/selftest/tray/listen/listen-stream). `README.md` обновлён.
+
+Проверка (2026-12-27):
+- `blood check` — ok; `blood test` — **14/14**; `blood build blood_host.main -o host-blood.exe` — ok; `host-blood\smoke.ps1` — **SMOKE OK**.
+- `--probe`: admin=false, log=`%LOCALAPPDATA%\SecondDisplay\host-blood.log`, adb=adb.exe devices=1 (192.168.31.211:5555: Screen is off / asleep), power enabled=true, monitors=2 (DISPLAY1/DISPLAY2), desktop bind ok.
+- `--dxgi-test`: `dxgi adapters=2`. `--dxgi-capture-test`: `capture hr=0 copy_hr=0 pitch=7680 1920x1080` (sum=0 — текущий рабочий стол в сессии агента без изменений пикселей/чёрный; захват и копирование hr=0).
+- `--vdd-test`: `vdd phantoms=0 detached=0 vdd_instance=ROOT\DISPLAY\0000` (на машине сейчас нет MTT-фантома).
+- `--listen-test 2`: `READY sent`, клиент получил READY 1920x1280@30 codec=2 и 2 PING.
+- `--auto` с реальным планшетом/VDD не проверялся end-to-end: планшет в `Screen is off / asleep`.
+
+Осталось: установщик/упаковка, end-to-end `--auto` с реальным планшетом и включённым VDD, адаптивный fps, GPU zero-copy конвертация, принудительные периодические keyframe, полный паритет key/scroll.
