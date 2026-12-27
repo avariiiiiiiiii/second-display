@@ -40,6 +40,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     if arg0 == "--probe" {
         let adm = provide { Shell32 } { is_admin() }
         provide { User32 } { bind_capture_desktop() }
+        let mons = provide { User32 } { enum_monitors() }
+        std.sys.Stdio.write_out("monitors=${mons.len()}\n")?
+        for mo in mons {
+            std.sys.Stdio.write_out("  ${mo.name} | ${mo.desc} | active=${mo.active} | ${mo.id}\n")?
+        }
         probe(adm)?
         std.sys.Stdio.write_out("desktop bind ok\n")?
         return 0u8

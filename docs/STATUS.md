@@ -852,3 +852,9 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 
 - `orchestrator.blood`: `serve_client` теперь читает пакеты TOUCH (0x20: action, pointer_id, x/y f32) и KEY (0x22: action, key_code u16) из сокета и вызывает `inject_touch`/`inject_key`; PING-поток использует raw Winsock handle (`std.os.with_win32_socket`) и FFI `send`.
 - Проверка: `blood test` 9/9, `blood build` ok; живой `--listen-test` (PowerShell TcpClient): HELLO → READY (18 байт, type=2), отправлен KEY (unmapped code 999) → PING (5 байт, type=0x30) продолжает приходить.
+
+
+## 2026-12-27: host-blood monitor enumeration
+
+- `win.blood`: `enum_monitors()` через `EnumDisplayDevicesA` (ANSI-раскладка `DisplayDeviceA`, `cb=424`), список активных мониторов + `has_vdd_monitor()`.
+- `--probe` теперь печатает мониторы: на машине найдено 2 активных (`\\.\DISPLAY1`, `\\.\DISPLAY2` — Generic PnP Monitor); `blood test` 9/9, `blood build` ok.

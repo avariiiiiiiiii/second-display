@@ -100,7 +100,7 @@ pub shareable extern service K32 {
 pub shareable extern service User32 {
     fn open_desktop_a(name: std.ffi.CStr, flags: u32, inherit: i32, access: u32) -> u64 = "OpenDesktopA";
     fn set_thread_desktop(desktop: u64) -> i32 = "SetThreadDesktop";
-    fn enum_display_devices_a(device: u64, index: u32, mut dd: DisplayDeviceA, flags: u32) -> i32 = "EnumDisplayDevicesA";
+    fn enum_display_devices_a(device: Option<std.ffi.CStr>, index: u32, mut dd: DisplayDeviceA, flags: u32) -> i32 = "EnumDisplayDevicesA";
     fn send_input(count: u32, @ptr inputs: [u8], size: i32) -> u32 = "SendInput";
     fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics";
     fn message_box_a(hwnd: u64, text: std.ffi.CStr, caption: std.ffi.CStr, flags: u32) -> i32 = "MessageBoxA";
@@ -150,4 +150,71 @@ pub fn self_exe_path() -> str needs { K32 } {
 
 pub shareable extern service Ws2 {
     fn send(s: u64, @ptr buf: [u8], len: i32, flags: i32) -> i32 = "send";
+}
+
+pub struct MonitorEntry {
+    pub name: str,
+    pub desc: str,
+    pub id: str,
+    pub active: bool,
+}
+
+fn fixed_cstr_len(buf: [u8; 128]) -> u64 {
+    let i: u64 = 0u64
+    while i < 128u64 {
+        if buf[i] == 0u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+fn buf32_len(buf: [u8; 32]) -> u64 {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if buf[i] == 0u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+pub fn enum_monitors() -> Vec<MonitorEntry> needs { User32 } {
+    let out: Vec<MonitorEntry> = Vec.new()
+    let i: u32 = 0u32
+    while i < 16u32 {
+        let dd = DisplayDeviceA { cb: 424u32, DeviceName: [0u8; 32], DeviceString: [0u8; 128], StateFlags: 0u32, DeviceID: [0u8; 128], DeviceKey: [0u8; 128] }
+        let ok = User32.enum_display_devices_a(Option.None, i, mut dd, 0u32)
+        if ok == 0i32 { break }
+        let name = std.text.from_utf8_lossy(dd.DeviceName[0u64..buf32_len(dd.DeviceName)])
+        let ddesc = std.text.from_utf8_lossy(dd.DeviceString[0u64..fixed_cstr_len(dd.DeviceString)])
+        let j: u32 = 0u32
+        while j < 8u32 {
+            let mon = DisplayDeviceA { cb: 424u32, DeviceName: [0u8; 32], DeviceString: [0u8; 128], StateFlags: 0u32, DeviceID: [0u8; 128], DeviceKey: [0u8; 128] }
+            let ok2 = provide { std.mem.Arena } {
+                let len = buf32_len(dd.DeviceName)
+                try {
+                    let cs = std.ffi.CStr.from_bytes(dd.DeviceName[0u64..len])?
+                    User32.enum_display_devices_a(Option.Some(cs), j, mut mon, 0u32)
+                } catch {
+                    std.Malformed { .. } => 0i32,
+                }
+            }
+            if ok2 == 0i32 { break }
+            let mname = std.text.from_utf8_lossy(mon.DeviceName[0u64..buf32_len(mon.DeviceName)])
+            let mdesc = std.text.from_utf8_lossy(mon.DeviceString[0u64..fixed_cstr_len(mon.DeviceString)])
+            let mid = std.text.from_utf8_lossy(mon.DeviceID[0u64..fixed_cstr_len(mon.DeviceID)])
+            out.push(MonitorEntry { name: mname, desc: mdesc, id: mid, active: (mon.StateFlags & 1u32) != 0u32 })
+            j += 1u32
+        }
+        let _ = ddesc
+        let _ = name
+        i += 1u32
+    }
+    out
+}
+
+pub fn has_vdd_monitor() -> bool needs { User32 } {
+    for m in enum_monitors() {
+        if m.id.contains("MTT") { return true }
+    }
+    false
 }
