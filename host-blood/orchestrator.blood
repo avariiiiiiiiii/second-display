@@ -8,22 +8,61 @@ fn sleep_2s() needs { std.sys.Clock } {
     std.time.sleep(std.time.Duration { ns: 2_000_000_000i64 })
 }
 
-/// Handshake, READY and heartbeat loop for one connected client. Returns true if handshake succeeded.
-fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn read_exact(client: std.os.Fd, mut out: std.bytes.Bytes, need: u64) -> bool needs { std.sys.Net } {
+    while out.len() < need {
+        let n = std.sys.Net.recv_upto(client, mut out, need - out.len()) catch { _ => return false }
+        if n == 0u64 { return false }
+    }
+    true
+}
+
+fn ping_loop(sock: u64) needs { std.sys.Clock, Ws2 } {
+    while true {
+        sleep_2s()
+        let ping = build_ping()
+        let sent = Ws2.send(sock, ping.view_of(), 5i32, 0i32)
+        if sent <= 0i32 { break }
+    }
+}
+
+/// Handshake, READY, heartbeat thread and input packet loop for one connected client.
+fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2 } {
     if !read_handshake(client) { return false }
     let ready = build_ready(1920u32, 1280u32, 30u32, 2u8)
     let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return false }
     log_line("Client connected, READY sent")
-    while true {
-        sleep_2s()
-        let ping = build_ping()
-        let _ = std.sys.Net.send(client, ping.view_of()) catch { _ => break }
+    let raw = std.os.with_win32_socket<u64>(client.borrow(), { h: u64 => h }) ?? 0u64
+    let handle = match (std.sys.Thread.spawn(raw, { move s => ping_loop(s) })) {
+        .Ok(t) => t,
+        .Err(_) => { log_line("ping thread spawn failed"); return false },
     }
+    while true {
+        let hdr = std.bytes.Bytes.with_capacity(5)
+        if !read_exact(client, mut hdr, 5u64) { break }
+        let h = hdr.view_of()
+        let ty = h[0]
+        let len = read_u32_le(h, 1u64).to_u64()
+        if len > 4096u64 { break }
+        let pay = std.bytes.Bytes.with_capacity(len)
+        if len > 0u64 && !read_exact(client, mut pay, len) { break }
+        let p = pay.view_of()
+        if ty == PKT_TOUCH && len >= 10u64 {
+            let action = p[0]
+            let x = std.f32.from_bits(read_u32_le(p, 2u64))
+            let y = std.f32.from_bits(read_u32_le(p, 6u64))
+            inject_touch(action, x, y, 0i32, 0i32, 1920i32, 1280i32)
+        } else if ty == PKT_KEY && len >= 3u64 {
+            let action = p[0]
+            let code = read_u16_le(p, 1u64)
+            inject_key(action, code)
+        }
+    }
+    let _ = std.sys.Thread.join(move handle)
     log_line("Client disconnected")
     true
 }
 
-pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2 } fails { std.sys.IoError } {
     let listener = serve_listener(0u16)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }

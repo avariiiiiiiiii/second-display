@@ -35,6 +35,14 @@ pub fn read_u32_le(b: [u8], off: u64) -> u32 {
     v
 }
 
+pub fn read_u16_le(b: [u8], off: u64) -> u16 {
+    let v: u16 = 0u16
+    if off + 2u64 <= b.len() {
+        v = b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+    }
+    v
+}
+
 pub fn build_ping() -> Vec<u8> {
     let out: Vec<u8> = Vec.new()
     out.push(PKT_PING)

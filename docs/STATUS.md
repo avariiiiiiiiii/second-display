@@ -846,3 +846,9 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - `input.blood`: `SendInput` mouse/touch (`INPUT_MOUSE`, absolute+virtualdesk mapping, DOWN/UP/MOVE) и клавиатура (`INPUT_KEYBOARD`, VK, KEYEVENTF_KEYUP), таблица Android→VK для букв/цифр/Enter/Back/Delete/Space/Tab/стрелок, сборка 40-байтных INPUT-буферов.
 - `blood test`: **9/9**, `blood check` ok, `blood build` ok.
 - Ввод пока не подключён к серверному циклу (нет чтения TOUCH/KEY из сокета).
+
+
+## 2026-12-27: host-blood input wired into server loop
+
+- `orchestrator.blood`: `serve_client` теперь читает пакеты TOUCH (0x20: action, pointer_id, x/y f32) и KEY (0x22: action, key_code u16) из сокета и вызывает `inject_touch`/`inject_key`; PING-поток использует raw Winsock handle (`std.os.with_win32_socket`) и FFI `send`.
+- Проверка: `blood test` 9/9, `blood build` ok; живой `--listen-test` (PowerShell TcpClient): HELLO → READY (18 байт, type=2), отправлен KEY (unmapped code 999) → PING (5 байт, type=0x30) продолжает приходить.

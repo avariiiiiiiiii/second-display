@@ -3,7 +3,7 @@
 Parallel port of the SecondDisplay host written in [Blood](https://blood-lang.org/) (0.0.25, pre-alpha).
 Built side-by-side with the other hosts; the working host is untouched.
 
-## Status (milestone 4, 2026-12-27)
+## Status (milestone 5, 2026-12-27)
 
 Working and tested:
 - Win32 FFI surface (kernel32/user32/shell32/psapi) — mutex, priority, desktop bind, UAC check;
@@ -18,7 +18,9 @@ Working and tested:
 
 - input module (`input.blood`): SendInput mouse/touch (virtual-desktop mapping) and keyboard VK events, Android→VK mapping for letters/digits/common keys, 3 tests.
 
-Not ported yet: wiring input into the server loop, tray icon, VDD detach-phantom/debounce, DXGI capture, Media Foundation HEVC encoder, video/cursor streaming, installer.
+Server loop now reads TOUCH (0x20) / KEY (0x22) packets and injects them via SendInput; PING heartbeats run on a separate thread using the raw Winsock socket handle.
+
+Not ported yet: tray icon, VDD detach-phantom/debounce, DXGI capture, Media Foundation HEVC encoder, video/cursor streaming, installer.
 
 ## Build
 

@@ -19,7 +19,7 @@ fn probe(adm: bool) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     std.sys.Stdio.write_out("power enabled=${power_load()}\n")?
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
     let arg0 = std.sys.Env.arg(0u64) ?? ""
     if arg0 == "--version" {
         std.sys.Stdio.write_out("host-blood 0.1.0\n")?
@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         return 0u8
     }
     if arg0 == "--auto" {
-        return auto_run()?
+        return provide { Ws2 } { provide { User32 } { auto_run()? } }
     }
     if arg0 == "--listen-test" {
         let pings = std.sys.Env.arg(1u64) ?? "2"

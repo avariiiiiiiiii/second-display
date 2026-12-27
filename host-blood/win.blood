@@ -147,3 +147,7 @@ pub fn self_exe_path() -> str needs { K32 } {
     while i < n && i < 512u32 { out.push(buf[i.to_u64()]); i += 1u32 }
     std.text.from_utf8_lossy(out.view_of())
 }
+
+pub shareable extern service Ws2 {
+    fn send(s: u64, @ptr buf: [u8], len: i32, flags: i32) -> i32 = "send";
+}
