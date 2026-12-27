@@ -2,7 +2,7 @@
 
 Данный документ является единым стандартом качества, функциональности и архитектурных требований для всех компонентов системы **SecondDisplay**: всех версий хоста (C#, Rust, Native Rust, Zig, Assembly, HolyC), драйвера виртуального дисплея (IddCx/MttVDD) и Android-клиента.
 
-> **Аудит 2026-12-27.** Чек-лист сверен по коду и сборкам шести хостов. Обозначения: `[x]` — есть и проверено, `[~]` — есть частично / не во всех версиях, `[ ]` — не реализовано. Расхождения по версиям сведены в матрицу в разделе 8.
+> **Аудит 2026-12-27.** Чек-лист сверен по коду и сборкам шести хостов. Обозначения: `[x]` — есть и проверено, `[~]` — есть частично / не во всех версиях, `[ ]` — не реализовано. Расхождения по версиям сведены в матрицу в разделе 9.
 
 ---
 
@@ -171,7 +171,21 @@
 
 ---
 
-## 5. Релиз и дистрибуция (Release Engineering)
+## 5. Мульти-ОС и кроссплатформенность (Multi-OS)
+
+**Фактическое состояние (аудит 27.12.2026):** хост существует только под **Windows x64** (все 6 реализаций: Win32/DXGI Desktop Duplication/Media Foundation/MttVDD/Task Scheduler); Android-клиент — только **Android arm64-v8a** (minSdk 26, targetSdk 34). Linux, macOS, Windows ARM64 и iOS не поддерживаются. Протокол обмена (TCP 27315, HELLO/READY/VIDEO/CURSOR/TOUCH/KEY/PING, HEVC Annex-B) от ОС не зависит, но код хостов привязан к Win32.
+
+- [x] **Windows x64:** Windows 10 x64 (20H2+) и Windows 11 x64; проверено на Windows 11 build 26200 (Intel Iris Xe): все 6 движков собираются и работают.
+- [ ] **Хост под Linux:** не реализован. Нужны отдельные бэкенды: захват (PipeWire/portal или X11 + DMA-BUF), HEVC-энкодер (VA-API/NVENC), виртуальный дисплей (DRM lease/EDID или xrandr/wlr), инъекция ввода (uinput/libei), автозапуск (systemd --user), путь к `adb` без `.exe`, логи в `$XDG_STATE_HOME`/`~/.local/state`, пакеты `.deb`/`.rpm`/AppImage.
+- [ ] **Хост под macOS:** не реализован. Нужны ScreenCaptureKit/CGDisplayStream, VideoToolbox HEVC, виртуальный дисплей (CGVirtualDisplay или аппаратная HDMI-заглушка), CGEvent для ввода, LaunchAgent, `.dmg`/`.pkg`; подпись и нотаризация.
+- [ ] **Платформенный слой:** вынести capture / encoder / virtual-display / input / autostart / paths / process-runner за общий интерфейс, чтобы ядро (протокол, сервер, оркестратор, трей) собиралось под все ОС; сейчас `win.rs`/`windows`-crate, `adb.exe`, `%LOCALAPPDATA%`, `pnputil`/`schtasks` зашиты в каждый хост.
+- [ ] **Windows ARM64:** бинарники только x64 (Inno Setup `ArchitecturesAllowed=x64compatible`, Zig `-target x86_64-windows-gnu`, Rust x64); нативных ARM64-сборок нет (на ARM-Windows возможна только эмуляция x64).
+- [~] **Android-клиент:** Android 8.0+ (minSdk 26, targetSdk 34), но APK содержит только `arm64-v8a` (`libseconddisplay_client.so`); нет `armeabi-v7a` и `x86_64` (эмулятор/часть старых устройств). `client-rs\.cargo\config.toml` содержит абсолютный Windows-путь к NDK (`C:\Users\admin\...`), что ломает сборку на другой машине/ОС.
+- [ ] **iOS/iPadOS-клиент:** не реализован (нужны VideoToolbox, Network.framework, транспорт без `adb` — Wi-Fi/USB-C).
+- [ ] **Кроссплатформенная сборка и CI:** матрица ОС (Windows/Linux/macOS) для сборки хостов, юнит-тестов и APK отсутствует; сборка APK на Linux-раннере не проверялась.
+- [ ] **Релизные артефакты под каждую ОС:** в GitHub Release должны лежать бинарники под каждую поддерживаемую ОС (Windows — установщики `.exe`, Android — `.apk`; при поддержке Linux/macOS — `.deb`/`.rpm`/AppImage и `.dmg`/`.pkg`), с контрольными суммами.
+
+## 6. Релиз и дистрибуция (Release Engineering)
 
 - [x] **Сборка всех установщиков одной командой:** `scripts\build-installers.ps1` собирает 6 целей (`Asm, HolyC, CSharp, Rust, Native-Rust, Zig`) и кладёт `.exe` в `releases\`; `-SkipHostBuild` перепаковывает без пересборки хоста.
 - [x] **Состав установщика:** внутри каждого `.exe` — бинарник хоста (+ алиас `SecondDisplay.Host.exe`), `seconddisplay.ico`, `platform-tools` (adb + 2 dll), `app-debug.apk`, `seconddisplay-setup.ps1`. Проверено на staging Zig (27.12); у остальных собирается тем же кодом `build-installers.ps1`.
@@ -187,7 +201,7 @@
 
 ---
 
-## 6. Тестирование и проверка (Testing)
+## 7. Тестирование и проверка (Testing)
 
 - [x] **Есть автотесты:** Android `AdbGuardStateMachineTest` (8/8, 24.12.2026), `host-native-rs` `device_readiness` (3/3, 27.12.2026, `cargo test`), C# `DeviceReadinessTests` + `UdpPacketizerTests`.
 - [~] **Покрытие тестами:** у `host-rs`, `host-zig`, `host-holyc`, `host-asm` юнит-тестов нет; автотесты не запускаются в CI.
@@ -198,7 +212,7 @@
 
 ---
 
-## 7. Диагностика и логи (Diagnostics)
+## 8. Диагностика и логи (Diagnostics)
 
 - [x] **Лог хоста в `%LOCALAPPDATA%\SecondDisplay\`:** `host.log` (C#, Rust, Native Rust), `host-zig.log` (Zig, с 27.12.2026), `host-asm.log` (asm), `host-holyc.log` (HolyC); установщик пишет `install.log`.
 - [~] **Ротация логов:** `.prev` при старте — только у `host-rs` и `host-native-rs`; C# сбрасывает файл при >10 МБ; Zig/asm/HolyC только дописывают (без ротации).
@@ -208,7 +222,7 @@
 
 ---
 
-## 8. Матрица соответствия реализаций (Compliance Matrix)
+## 9. Матрица соответствия реализаций (Compliance Matrix)
 
 Аудит 2026-12-27, по коду и собранным бинарям (Zig-хост собран заново: PE subsystem = 2,
 `host-native-rs` — `cargo test`: 3/3 теста готовности устройства).
@@ -245,6 +259,8 @@
 | **Бинарник/установщик опубликован в GitHub Release** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Подпись Authenticode (exe/установщик)** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **Юнит-тесты в репозитории** | ✅ | ❌ | ✅ readiness | ❌ | ❌ | ❌ |
+| **Хост под Linux / macOS** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| **Нативный Windows ARM64** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 > Сверка 2026-12-27: чек-лист приведён в соответствие с кодом. Пункты 60 FPS/90/120,
 > адаптивный битрейт, UAC-самоэлевация, Working Set watchdog и собственный IddCx-драйвер
@@ -252,3 +268,5 @@
 > Native Rust — 0.1.5 (без `[Run]` и без выбора autostart), остальные — 1.0.0.
 > **Главный незакрытый пункт релизной инженерии:** бинарники не прикреплены к GitHub Release —
 > там только `v0.1-debug` (APK, 19.08.2026); сборка есть локально, но не опубликована.
+> **Мульти-ОС:** хост только Windows x64, клиент только Android arm64-v8a; Linux/macOS/Windows ARM64/iOS
+> не поддерживаются (раздел 5), платформенный слой не выделен.
