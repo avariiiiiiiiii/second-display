@@ -1,0 +1,33 @@
+namespace blood_host
+
+pub fn state_dir() -> Option<str> needs { std.sys.Env } {
+    let base = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? ""
+    if base.len() == 0u64 { Option.None } else { Option.Some("${base}\\SecondDisplay") }
+}
+
+pub fn log_path() -> str needs { std.sys.Env } {
+    let dir = state_dir() ?? ""
+    if dir.len() == 0u64 { "host-blood.log" } else { "${dir}\\host-blood.log" }
+}
+
+pub fn init_log() needs { std.sys.Env, std.sys.Fs } {
+    let dir_opt = state_dir()
+    if dir_opt is .Some(dir) {
+        let _ = std.sys.Fs.make_dir_all(dir) catch { _ => () }
+    }
+    let path = log_path()
+    let prev = "${path}.prev"
+    let _ = std.sys.Fs.remove(prev) catch { _ => () }
+    let ex = std.sys.Fs.exists(path) catch { _ => false }
+    if ex {
+        let _ = std.sys.Fs.rename(path, prev) catch { _ => () }
+    }
+}
+
+pub fn log_line(msg: str) needs { std.sys.Env, std.sys.Fs } {
+    let path = log_path()
+    let bytes = std.bytes.of_str("${msg}\n")
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch { _ => return }
+    let _ = std.sys.Fs.write_all(fd, bytes.view_of()) catch { _ => () }
+    std.sys.Fs.close(fd) catch { _ => () }
+}

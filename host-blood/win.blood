@@ -1,0 +1,146 @@
+namespace blood_host
+
+// Win32 FFI surface for host-blood (kernel32/user32/shell32/psapi).
+
+pub const ERROR_ALREADY_EXISTS: u32 = 183
+pub const HIGH_PRIORITY_CLASS: u32 = 0x80
+pub const GENERIC_READ: u32 = 0x80000000
+pub const GENERIC_WRITE: u32 = 0x40000000
+pub const FILE_SHARE_READ: u32 = 1
+pub const OPEN_ALWAYS: u32 = 4
+pub const FILE_APPEND_DATA: u32 = 4
+pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80
+pub const INVALID_HANDLE_VALUE: u64 = 0xFFFFFFFFFFFFFFFF
+pub const CREATE_NO_WINDOW: u32 = 0x08000000
+pub const STARTF_USESHOWWINDOW: u32 = 1
+pub const SW_HIDE: u16 = 0
+pub const WAIT_OBJECT_0: u32 = 0
+pub const MOVEFILE_REPLACE_EXISTING: u32 = 1
+pub const DESKTOP_READOBJECTS: u32 = 0x0001
+pub const DESKTOP_WRITEOBJECTS: u32 = 0x0080
+pub const DESKTOP_SWITCHDESKTOP: u32 = 0x0100
+
+@derive(Copy)
+@repr(C)
+pub struct StartupInfoA {
+    cb: u32,
+    lpReserved: u64,
+    lpDesktop: u64,
+    lpTitle: u64,
+    dwX: u32,
+    dwY: u32,
+    dwXSize: u32,
+    dwYSize: u32,
+    dwXCountChars: u32,
+    dwYCountChars: u32,
+    dwFillAttribute: u32,
+    dwFlags: u32,
+    wShowWindow: u16,
+    cbReserved2: u16,
+    lpReserved2: u64,
+    hStdInput: u64,
+    hStdOutput: u64,
+    hStdError: u64,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct ProcessInformation {
+    hProcess: u64,
+    hThread: u64,
+    dwProcessId: u32,
+    dwThreadId: u32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct ProcessMemoryCounters {
+    cb: u32,
+    PageFaultCount: u32,
+    PeakWorkingSetSize: u64,
+    WorkingSetSize: u64,
+    QuotaPeakPagedPoolUsage: u64,
+    QuotaPagedPoolUsage: u64,
+    QuotaPeakNonPagedPoolUsage: u64,
+    QuotaNonPagedPoolUsage: u64,
+    PagefileUsage: u64,
+    PeakPagefileUsage: u64,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct DisplayDeviceA {
+    cb: u32,
+    DeviceName: [u8; 32],
+    DeviceString: [u8; 128],
+    StateFlags: u32,
+    DeviceID: [u8; 128],
+    DeviceKey: [u8; 128],
+}
+
+pub shareable extern service K32 {
+    fn create_mutex_a(attr: u64, owner: i32, name: std.ffi.CStr) -> u64 = "CreateMutexA";
+    fn get_last_error() -> u32 = "GetLastError";
+    fn close_handle(h: u64) -> i32 = "CloseHandle";
+    fn get_current_process() -> u64 = "GetCurrentProcess";
+    fn set_priority_class(proc: u64, class: u32) -> i32 = "SetPriorityClass";
+    fn get_process_memory_info(proc: u64, mut counters: ProcessMemoryCounters, cb: u32) -> i32 = "GetProcessMemoryInfo";
+    fn get_tick_count64() -> u64 = "GetTickCount64";
+    fn set_unhandled_exception_filter(filter: Option<std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> i32>>) -> u64 = "SetUnhandledExceptionFilter";
+    fn get_environment_variable_a(name: std.ffi.CStr, @ptr mut buf: [u8], size: u32) -> u32 = "GetEnvironmentVariableA";
+    fn create_directory_a(path: std.ffi.CStr, sec: u64) -> i32 = "CreateDirectoryA";
+    fn move_file_ex_a(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 = "MoveFileExA";
+    fn create_file_a(path: std.ffi.CStr, access: u32, share: u32, sec: u64, disposition: u32, attrs: u32, template: u64) -> u64 = "CreateFileA";
+    fn write_file(h: u64, @ptr buf: [u8], len: u32, mut written: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn sleep(ms: u32) = "Sleep";
+    fn get_module_file_name_a(module: u64, @ptr mut buf: [u8], size: u32) -> u32 = "GetModuleFileNameA";
+    fn is_user_an_admin() -> i32 = "IsUserAnAdmin";
+}
+
+pub shareable extern service User32 {
+    fn open_desktop_a(name: std.ffi.CStr, flags: u32, inherit: i32, access: u32) -> u64 = "OpenDesktopA";
+    fn set_thread_desktop(desktop: u64) -> i32 = "SetThreadDesktop";
+    fn enum_display_devices_a(device: u64, index: u32, mut dd: DisplayDeviceA, flags: u32) -> i32 = "EnumDisplayDevicesA";
+}
+
+pub shareable extern service Shell32 {
+    fn is_user_an_admin_shell() -> i32 = "IsUserAnAdmin";
+    fn shell_execute_a(hwnd: u64, op: std.ffi.CStr, file: std.ffi.CStr, params: std.ffi.CStr, dir: std.ffi.CStr, show: i32) -> u64 = "ShellExecuteA";
+}
+
+pub fn bind_capture_desktop() needs { User32 } {
+    provide { std.mem.Arena } {
+        let desk = User32.open_desktop_a(std.ffi.CStr.from_str("Default") ?? c"Default", 0, 0, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP)
+        if desk != 0u64 { let _ = User32.set_thread_desktop(desk) }
+    }
+}
+
+pub fn is_admin() -> bool needs { Shell32 } {
+    Shell32.is_user_an_admin_shell() != 0
+}
+
+
+pub fn take_single_instance() -> Option<u64> needs { K32 } {
+    provide { std.mem.Arena } {
+        let m = K32.create_mutex_a(0u64, 1i32, std.ffi.CStr.from_str("Global\\SecondDisplayHost") ?? c"Global\\SecondDisplayHost")
+        if m == 0u64 { return Option.None }
+        if K32.get_last_error() == ERROR_ALREADY_EXISTS {
+            let _ = K32.close_handle(m)
+            return Option.None
+        }
+        Option.Some(m)
+    }
+}
+
+pub fn set_high_priority() needs { K32 } {
+    let _ = K32.set_priority_class(K32.get_current_process(), HIGH_PRIORITY_CLASS)
+}
+
+pub fn self_exe_path() -> str needs { K32 } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = K32.get_module_file_name_a(0u64, mut buf, 512u32)
+    let out: Vec<u8> = Vec.new()
+    let i: u32 = 0u32
+    while i < n && i < 512u32 { out.push(buf[i.to_u64()]); i += 1u32 }
+    std.text.from_utf8_lossy(out.view_of())
+}

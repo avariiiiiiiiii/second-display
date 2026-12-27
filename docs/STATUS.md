@@ -804,3 +804,23 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 
 Версии выровнены на 1.1.0 (Cargo host-rs/host-native-rs 1.1.0, C# csproj/manifest/баннер, Android versionName 1.1.0/versionCode 2, баннеры Zig/HolyC/asm, default версии в build-installers.ps1). Добавлен перехват необработанных исключений/паник в лог в Zig (`SetUnhandledExceptionFilter`), HolyC (`HostUnhandledFilter`) и asm (`crash_filter`) — теперь логирование падений есть во всех 6. HolyC получил `--fps 30|60|90|120` и `--bitrate 12..20` (парсинг `GetCommandLineA`). Собраны все 6 установщиков 1.1.0, APK 1.1.0 (4 ABI, versionCode 2), `SHA256SUMS`; опубликован GitHub Release v1.1.0.
 Проверки: `cargo test` host-rs/native 3/3, `host-zig/asm/holyc` build OK, `dotnet publish` C#, Gradle BUILD SUCCESSFUL, `build-installers.ps1 -Version 1.1.0` — 6/6; CI на `main` и теге `v1.1.0` — **success** (6m51s / 4m52s); GitHub Release v1.1.0 опубликован с 6 установщиками, APK и SHA256SUMS.
+
+
+## 2026-12-27: новый порт — host-blood (Blood 0.0.25, pre-alpha)
+
+Установлен Blood 0.0.25 (`%LOCALAPPDATA%\Programs\Blood`, проверка toolchain: clang/lld-link/LLVM-C/SDK/MSVC — ok). Начат параллельный порт `host-blood/` на языке Blood (side-by-side, рабочий хост не тронут).
+
+Сделано (milestone 1):
+- `package.blood` — FFI-символы и линковка `kernel32/user32/shell32/psapi/advapi32`;
+- `win.blood` — Win32 FFI (mutex, priority, memory counters, `OpenDesktopA`/`SetThreadDesktop`, `EnumDisplayDevicesA`, UAC check, self path);
+- `log.blood` — лог `%LOCALAPPDATA%\SecondDisplay\host-blood.log` с ротацией `.prev`;
+- `power.blood` — `enabled.flag`;
+- `adb.blood` — поиск adb (`platform-tools\adb.exe` / sibling / `SECOND_DISPLAY_ADB`), `adb devices`, readiness shell-запрос, reverse/launch/stop client;
+- `protocol.blood` — PING/READY/VIDEO пакеты, HEVC keyframe detection, `read_u32_le`; 3 теста;
+- `readiness.blood` — строгий raw-парсер состояния планшета (как в Native Rust) + 3 теста;
+- `main.blood` — `--version`, `--help`, `--probe` (admin, log path, adb devices, readiness, power, desktop bind), single-instance мьютекс и High priority в обычном запуске;
+- `host-blood/build.ps1`, `host-blood/README.md`.
+
+Проверки: `blood check` — ok; `blood test` — **6/6**; `blood build blood_host.main -o host-blood.exe` — ok; `host-blood.exe --probe` на этой машине: `admin=false`, `adb=adb.exe, devices=1`, устройство `192.168.31.211:5555` — «Screen is off / asleep», `desktop bind ok`.
+
+Ещё не портировано: трей, VDD-контроль/оркестратор, инъекция ввода, DXGI capture, Media Foundation HEVC encoder, потоковый сервер, установщик.

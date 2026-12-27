@@ -1,0 +1,59 @@
+namespace blood_host
+
+pub struct Readiness {
+    pub ready: bool,
+    pub reason: str,
+}
+
+// Tri-state fields: 0 = unknown, 1 = awake/on/true, 2 = asleep/off/false, 3 = turning on.
+pub fn parse_readiness(output: str) -> Readiness {
+    let wake: u8 = 0u8
+    let screen: u8 = 0u8
+    let keyguard: u8 = 0u8
+    for line in output.split("\n") {
+        let t: str = line.trim()
+        if t == "mWakefulness=Awake" { wake = 1u8 }
+        else if t == "mWakefulness=Asleep" || t == "mWakefulness=Dozing" || t == "mWakefulness=Dreaming" { wake = 2u8 }
+        else if t == "screenState=SCREEN_STATE_ON" { if screen == 0u8 { screen = 1u8 } }
+        else if t == "screenState=SCREEN_STATE_OFF" || t == "screenState=SCREEN_STATE_TURNING_OFF" { screen = 2u8 }
+        else if t.starts_with("screenState=SCREEN_STATE_TURNING_ON") { if screen == 0u8 { screen = 3u8 } }
+        else if t == "showing=true" || t == "mIsShowing=true" { keyguard = 1u8 }
+        else if t == "showing=false" || t == "mIsShowing=false" { if keyguard == 0u8 { keyguard = 2u8 } }
+    }
+    if wake == 2u8 || screen == 2u8 {
+        return Readiness { ready: false, reason: "Screen is off / asleep" }
+    }
+    if keyguard == 1u8 {
+        return Readiness { ready: false, reason: "Device is locked" }
+    }
+    if wake == 1u8 && (screen == 0u8 || screen == 1u8) && keyguard == 2u8 {
+        return Readiness { ready: true, reason: "Ready (unlocked)" }
+    }
+    Readiness { ready: false, reason: "Could not confirm screen and unlock state" }
+}
+
+pub fn is_adb_transient(r: Readiness) -> bool {
+    r.reason == "adb shell command failed" || r.reason == "readiness check failed"
+}
+
+test "awake oneplus at keyguard is not ready" {
+    let s = "  mWakefulness=Awake\r\n      showing=true\r\n      screenState=SCREEN_STATE_ON\r\n        mIsShowing=true\r\n"
+    let r = parse_readiness(s)
+    assert !r.ready
+    assert r.reason == "Device is locked"
+}
+
+test "screen off or in transition blocks start" {
+    assert !parse_readiness("mWakefulness=Asleep\nshowing=false").ready
+    assert !parse_readiness("mWakefulness=Awake\nshowing=false\nscreenState=SCREEN_STATE_OFF").ready
+    assert !parse_readiness("mWakefulness=Awake\nshowing=false\nscreenState=SCREEN_STATE_TURNING_ON").ready
+}
+
+test "requires explicit unlock state" {
+    assert !parse_readiness("mWakefulness=Awake\nscreenState=SCREEN_STATE_ON").ready
+    assert !parse_readiness("mWakefulness=Awake\nshowing=unknown").ready
+    assert !parse_readiness("mWakefulness=Awake\nmIsShowing=true\nshowing=false").ready
+    assert !parse_readiness("showing=false").ready
+    assert parse_readiness("mWakefulness=Awake\nshowing=false\nscreenState=SCREEN_STATE_ON\nmIsShowing=false").ready
+    assert parse_readiness("mWakefulness=Awake\nmIsShowing=false").ready
+}

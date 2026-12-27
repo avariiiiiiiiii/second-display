@@ -1,0 +1,118 @@
+namespace blood_host
+
+pub const PKT_HELLO: u8 = 0x01
+pub const PKT_READY: u8 = 0x02
+pub const PKT_VIDEO: u8 = 0x10
+pub const PKT_CURSOR: u8 = 0x11
+pub const PKT_TOUCH: u8 = 0x20
+pub const PKT_KEY: u8 = 0x22
+pub const PKT_PING: u8 = 0x30
+
+pub fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+pub fn push_u64_le(mut out: Vec<u8>, v: u64) {
+    let i: u32 = 0u32
+    while i < 8u32 {
+        out.push(((v >> (i * 8u32).to_u64()) & 0xFFu64).to_u8())
+        i += 1u32
+    }
+}
+
+pub fn push_i64_le(mut out: Vec<u8>, v: i64) {
+    push_u64_le(mut out, v.to_u64())
+}
+
+pub fn read_u32_le(b: [u8], off: u64) -> u32 {
+    let v: u32 = 0u32
+    if off + 4u64 <= b.len() {
+        v = b[off].to_u32() | (b[off + 1u64].to_u32() << 8u32) | (b[off + 2u64].to_u32() << 16u32) | (b[off + 3u64].to_u32() << 24u32)
+    }
+    v
+}
+
+pub fn build_ping() -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    out.push(PKT_PING)
+    push_u32_le(mut out, 0u32)
+    out
+}
+
+pub fn build_ready(width: u32, height: u32, refresh: u32, codec: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    out.push(PKT_READY)
+    push_u32_le(mut out, 13u32)
+    push_u32_le(mut out, width)
+    push_u32_le(mut out, height)
+    push_u32_le(mut out, refresh)
+    out.push(codec)
+    out
+}
+
+pub fn build_video(pts_micros: i64, keyframe: bool, payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    out.push(PKT_VIDEO)
+    push_u32_le(mut out, (payload.len() + 9u64).to_u32())
+    push_i64_le(mut out, pts_micros)
+    out.push(if keyframe { 1u8 } else { 0u8 })
+    for b in payload { out.push(b) }
+    out
+}
+
+pub fn is_hevc_keyframe(data: [u8]) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = data.len()
+    while i + 4u64 <= n {
+        let header_at: u64 = 0u64
+        let found: bool = false
+        if data[i] == 0u8 && data[i + 1u64] == 0u8 && data[i + 2u64] == 1u8 {
+            header_at = i + 3u64
+            found = true
+        } else if i + 5u64 <= n && data[i] == 0u8 && data[i + 1u64] == 0u8 && data[i + 2u64] == 0u8 && data[i + 3u64] == 1u8 {
+            header_at = i + 4u64
+            found = true
+        }
+        if found {
+            let nal_type: u8 = (data[header_at] >> 1u8) & 0x3Fu8
+            if nal_type == 19u8 || nal_type == 20u8 || nal_type == 32u8 || nal_type == 33u8 || nal_type == 34u8 {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+test "ping packet layout" {
+    let p = build_ping()
+    assert p.len() == 5u64
+    assert p[0] == 0x30u8
+    assert p[1] == 0u8 && p[2] == 0u8 && p[3] == 0u8 && p[4] == 0u8
+}
+
+test "ready packet layout" {
+    let p = build_ready(1920u32, 1280u32, 30u32, 2u8)
+    assert p.len() == 18u64
+    assert p[0] == PKT_READY
+    assert read_u32_le(p, 1u64) == 13u32
+    assert read_u32_le(p, 5u64) == 1920u32
+    assert read_u32_le(p, 9u64) == 1280u32
+    assert read_u32_le(p, 13u64) == 30u32
+    assert p[17] == 2u8
+}
+
+test "video packet layout and keyframe detection" {
+    let aux: [u8; 9] = [0u8, 0u8, 0u8, 1u8, 0x40u8, 0x01u8, 0x0Cu8, 0x01u8, 0xFFu8]
+    assert is_hevc_keyframe(aux)
+    let p = build_video(33333i64, true, aux)
+    assert p.len() == 5u64 + 9u64 + 9u64
+    assert p[0] == PKT_VIDEO
+    assert read_u32_le(p, 1u64) == 18u32
+    assert p[13] == 1u8
+    let delta: [u8; 5] = [0u8, 0u8, 1u8, 0x02u8, 0x01u8]
+    assert !is_hevc_keyframe(delta)
+}

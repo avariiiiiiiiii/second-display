@@ -1,0 +1,79 @@
+namespace blood_host
+
+pub fn run_capture(argv: Vec<str>, timeout_ms: u64) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    cmd.timeout_ns = timeout_ms * 1_000_000u64
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => output,
+        std.sys.IoError { .. } => return Option.None,
+    }
+    Option.Some(out)
+}
+
+pub fn adb_path() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let override = std.sys.Env.var_non_empty("SECOND_DISPLAY_ADB") ?? ""
+    if override.len() > 0u64 { return override }
+    let exe = std.sys.Process.self_path() catch { _ => "" }
+    if exe.len() > 0u64 {
+        let idx = exe.rfind("\\") ?? std.u64.MAX
+        if idx != std.u64.MAX {
+            let dir = exe[0u64..idx]
+            let bundled = "${dir}\\platform-tools\\adb.exe"
+            let exists = std.sys.Fs.exists(bundled) catch { _ => false }
+            if exists { return bundled }
+            let sibling = "${dir}\\adb.exe"
+            let ex2 = std.sys.Fs.exists(sibling) catch { _ => false }
+            if ex2 { return sibling }
+        }
+    }
+    "adb.exe"
+}
+
+pub fn adb_devices() -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let ap = adb_path()
+    let out = run_capture([ap, "devices".clone()], 10_000u64)
+    let list: Vec<str> = Vec.new()
+    if out is .Some(o) {
+        for line in o.stdout.split("\n") {
+            let t = line.trim()
+            if t.len() == 0u64 || t.starts_with("List of devices") || t.starts_with("*") { continue }
+            let tab = t.find("\t") ?? std.u64.MAX
+            if tab != std.u64.MAX {
+                let serial = t[0u64..tab]
+                let rest = t[tab + 1u64..t.len()]
+                if rest.starts_with("device") { list.push(serial.clone()) }
+            }
+        }
+    }
+    list
+}
+
+pub fn adb_readiness(adb: str, serial: str) -> Readiness needs { std.sys.Process } {
+    let script = r#"dumpsys power 2>/dev/null | grep -m1 "^[[:space:]]*mWakefulness="; dumpsys window policy 2>/dev/null | grep -E "^[[:space:]]*(showing|mIsShowing|screenState)="; true"#
+    let out = run_capture([adb.clone(), "-s".clone(), serial.clone(), "shell".clone(), script.clone()], 10_000u64)
+    match out {
+        .Some(o) => {
+            if o.timed_out { return Readiness { ready: false, reason: "readiness check failed" } }
+            match o.status {
+                .Code { code } => if code != 0u8 { return Readiness { ready: false, reason: "adb shell command failed" } },
+                _ => return Readiness { ready: false, reason: "adb shell command failed" },
+            }
+            parse_readiness(o.stdout)
+        },
+        .None => Readiness { ready: false, reason: "readiness check failed" },
+    }
+}
+
+pub fn adb_reverse(adb: str, serial: str, host_port: u16) needs { std.sys.Process } {
+    let _ = run_capture([adb.clone(), "-s".clone(), serial.clone(), "reverse".clone(), "tcp:27315".clone(), "tcp:${host_port}"], 10_000u64)
+}
+
+pub fn adb_launch_client(adb: str, serial: str) needs { std.sys.Process } {
+    let _ = run_capture([adb.clone(), "-s".clone(), serial.clone(), "shell".clone(), "am".clone(), "start".clone(), "-n".clone(), "com.seconddisplay.client/.MainActivity".clone()], 10_000u64)
+}
+
+pub fn adb_stop_client(adb: str, serial: str) needs { std.sys.Process } {
+    let _ = run_capture([adb.clone(), "-s".clone(), serial.clone(), "shell".clone(), "am".clone(), "force-stop".clone(), "com.seconddisplay.client".clone()], 10_000u64)
+}

@@ -43,3 +43,6 @@ Thumbs.db
 .claude/
 .agents/
 session-*.md
+
+# host-blood build output
+host-blood/host-blood.exe

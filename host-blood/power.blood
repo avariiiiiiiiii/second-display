@@ -1,0 +1,25 @@
+namespace blood_host
+
+pub fn flag_path() -> Option<str> needs { std.sys.Env } {
+    match state_dir() {
+        .Some(d) => Option.Some("${d}\\enabled.flag"),
+        .None => Option.None,
+    }
+}
+
+pub fn power_load() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = flag_path() ?? ""
+    if path.len() == 0u64 { return true }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return true,
+        std.Malformed { .. } => return true,
+    }
+    let t = text.trim()
+    t != "0"
+}
+
+pub fn power_save(enabled: bool) needs { std.sys.Env, std.sys.Fs } {
+    let path = flag_path() ?? ""
+    if path.len() == 0u64 { return }
+    let _ = std.sys.write_text(path, if enabled { "1" } else { "0" }) catch { _ => () }
+}

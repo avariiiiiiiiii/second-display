@@ -1,0 +1,50 @@
+namespace blood_host
+
+fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("SecondDisplay host-blood v0.1.0\n  --probe    show environment, adb devices and readiness\n  --version  print version\n")?
+}
+
+fn probe(adm: bool) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    init_log()
+    log_line("probe start")
+    let adb = adb_path()
+    let devs = adb_devices()
+    std.sys.Stdio.write_out("admin=${adm}\n")?
+    std.sys.Stdio.write_out("log=${log_path()}\n")?
+    std.sys.Stdio.write_out("adb=${adb}, devices=${devs.len()}\n")?
+    for d in devs {
+        let r = adb_readiness(adb, d)
+        std.sys.Stdio.write_out("device ${d}: ${r.reason}\n")?
+    }
+    std.sys.Stdio.write_out("power enabled=${power_load()}\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let arg0 = std.sys.Env.arg(0u64) ?? ""
+    if arg0 == "--version" {
+        std.sys.Stdio.write_out("host-blood 0.1.0\n")?
+        return 0u8
+    }
+    if arg0 == "--help" || arg0 == "-h" {
+        print_usage()?
+        return 0u8
+    }
+    if arg0 == "--probe" {
+        let adm = provide { Shell32 } { is_admin() }
+        provide { User32 } { bind_capture_desktop() }
+        probe(adm)?
+        std.sys.Stdio.write_out("desktop bind ok\n")?
+        return 0u8
+    }
+    let mutex = provide { K32 } { take_single_instance() }
+    if mutex is .None {
+        std.sys.Stdio.write_out("Another SecondDisplay host is already running.\n")?
+        return 0u8
+    }
+    provide { K32 } { set_high_priority() }
+    init_log()
+    log_line("host-blood start")
+    std.sys.Stdio.write_out("host-blood milestone 1: probe/log/power/adb ready; capture/encoder not ported yet\n")?
+    if mutex is .Some(h) { provide { K32 } { let _ = K32.close_handle(h) } }
+    0u8
+}
