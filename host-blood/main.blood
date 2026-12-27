@@ -29,6 +29,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         print_usage()?
         return 0u8
     }
+    if arg0 == "--auto" {
+        return auto_run()?
+    }
     if arg0 == "--listen-test" {
         let pings = std.sys.Env.arg(1u64) ?? "2"
         let n = std.num.parse_u64(pings.trim()) ?? 2u64

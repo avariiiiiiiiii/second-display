@@ -832,3 +832,10 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - `vdd.blood`: `pnputil /enable-device` и `/disable-device` для `ROOT\DISPLAY\0000` через скрытый `std.sys.Process`.
 - Живая проверка `host-blood.exe --listen-test 2`: `LISTEN 64788` → клиент отправил HELLO → получен READY (18 байт: type=2 len=13 w=1920 h=1280 refresh=30 codec=2) → получен PING (5 байт: type=0x30).
 - `blood check` — ok, `blood test` — 6/6, `blood build` — ok.
+
+
+## 2026-12-27: host-blood milestone 3 (auto loop skeleton)
+
+- `orchestrator.blood` + `--auto`: цикл power.flag → adb devices → readiness → `vdd_enable` → ephemeral listener → `adb reverse tcp:27315 tcp:<port>` → launch client → accept → HELLO/READY → PING каждые 2 с.
+- `blood check` ok, `blood test` 6/6, `blood build` ok, `--probe` работает.
+- Остаётся: трей, detach фантомов/дебаунс VDD, ввод, DXGI capture, MF HEVC encoder, видео/курсор, установщик.

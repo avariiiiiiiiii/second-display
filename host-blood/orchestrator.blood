@@ -1,0 +1,59 @@
+namespace blood_host
+
+fn sleep_1s() needs { std.sys.Clock } {
+    std.time.sleep(std.time.Duration { ns: 1_000_000_000i64 })
+}
+
+fn sleep_2s() needs { std.sys.Clock } {
+    std.time.sleep(std.time.Duration { ns: 2_000_000_000i64 })
+}
+
+/// Handshake, READY and heartbeat loop for one connected client. Returns true if handshake succeeded.
+fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if !read_handshake(client) { return false }
+    let ready = build_ready(1920u32, 1280u32, 30u32, 2u8)
+    let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return false }
+    log_line("Client connected, READY sent")
+    while true {
+        sleep_2s()
+        let ping = build_ping()
+        let _ = std.sys.Net.send(client, ping.view_of()) catch { _ => break }
+    }
+    log_line("Client disconnected")
+    true
+}
+
+pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let listener = serve_listener(0u16)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
+    log_line("host-blood auto: listening on tcp:${port}, waiting for tablet")
+    while true {
+        if !power_load() {
+            sleep_1s()
+            continue
+        }
+        let adb = adb_path()
+        let devs = adb_devices()
+        if devs.len() == 0u64 {
+            sleep_1s()
+            continue
+        }
+        let serial = devs[0u64].clone()
+        let r = adb_readiness(adb.clone(), serial.clone())
+        if !r.ready {
+            sleep_1s()
+            continue
+        }
+        log_line("Tablet ready: ${serial}; enabling VDD, reverse tcp:${port}, launching client")
+        vdd_enable()
+        adb_reverse(adb.clone(), serial.clone(), port)
+        adb_launch_client(adb.clone(), serial.clone())
+        let client = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { .. } => { sleep_1s(); continue },
+        }
+        let _ = serve_client(client)
+        std.sys.Net.close_quiet(move client)
+    }
+    0u8
+}
