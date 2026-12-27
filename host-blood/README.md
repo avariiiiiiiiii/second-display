@@ -25,7 +25,9 @@ Monitor enumeration via `EnumDisplayDevicesA` (`DisplayDeviceA` layout, cb=424) 
 - COM layer via `@indirect` ops works: `dxgi.blood` creates `IDXGIFactory1` via `CreateDXGIFactory1` and enumerates adapters (`--dxgi-test` → 2 adapters on this machine).
 - **DXGI Desktop Duplication capture works**: `--dxgi-capture-test` → `EnumOutputs` → `QueryInterface(IDXGIOutput1)` → `DuplicateOutput` → `D3D11CreateDevice` (BGRA|VIDEO) → `AcquireNextFrame` → `QueryInterface(ID3D11Texture2D)` → staging texture → `CopyResource` → `Map(READ)` → checksum → `Unmap`/`ReleaseFrame`; live run: `hr=0 copy_hr=0 pitch=7680 sum=400057 1920x1080`.
 
-Not ported yet: Media Foundation HEVC encoder, BGRA→NV12 conversion in the live loop, video/cursor streaming, tray icon, VDD detach-phantom/debounce, installer.
+- CPU BGRA→NV12 conversion (`convert.blood`, BT.601 limited range, 2x2 box chroma, like host-native-rs) with tests.
+
+Not ported yet: Media Foundation HEVC encoder and the live capture→convert→encode→send loop, cursor packets, tray icon, VDD detach-phantom/debounce, installer.
 
 ## Build
 

@@ -873,3 +873,9 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - Живой прогон `--dxgi-capture-test`: **hr=0 copy_hr=0 pitch=7680 sum=400057 1920x1080**.
 - `blood check` ok, `blood build` ok.
 - Дальше: BGRA→NV12 и Media Foundation HEVC-энкодер, видеопоток/курсор.
+
+
+## 2026-12-27: host-blood BGRA→NV12
+
+- `convert.blood`: CPU-конвертация BGRA→NV12 (BT.601 limited range, 2×2 box UV), как в `host-native-rs/src/convert.rs`; 2 теста (чёрный/белый 2×2).
+- `blood test` — 11/11, `blood check`/build ok.
