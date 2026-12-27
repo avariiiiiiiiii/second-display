@@ -3,7 +3,7 @@
 Parallel port of the SecondDisplay host written in [Blood](https://blood-lang.org/) (0.0.25, pre-alpha).
 Built side-by-side with the other hosts; the working host is untouched.
 
-## Status (milestone 3, 2026-12-27)
+## Status (milestone 4, 2026-12-27)
 
 Working and tested:
 - Win32 FFI surface (kernel32/user32/shell32/psapi) — mutex, priority, desktop bind, UAC check;
@@ -16,7 +16,9 @@ Working and tested:
 - VDD control helpers (`vdd.blood`): `pnputil /enable-device` / `/disable-device` for `ROOT\DISPLAY\0000`;
 - auto loop skeleton (`orchestrator.blood`, `--auto`): power flag gate → adb devices → readiness → enable VDD → `adb reverse tcp:27315 tcp:<ephemeral>` → launch client → accept → HELLO/READY → PING heartbeats.
 
-Not ported yet: tray icon, VDD detach-phantom/debounce, input injection, DXGI capture, Media Foundation HEVC encoder, video/cursor streaming, installer.
+- input module (`input.blood`): SendInput mouse/touch (virtual-desktop mapping) and keyboard VK events, Android→VK mapping for letters/digits/common keys, 3 tests.
+
+Not ported yet: wiring input into the server loop, tray icon, VDD detach-phantom/debounce, DXGI capture, Media Foundation HEVC encoder, video/cursor streaming, installer.
 
 ## Build
 

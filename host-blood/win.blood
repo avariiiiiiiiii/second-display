@@ -101,6 +101,9 @@ pub shareable extern service User32 {
     fn open_desktop_a(name: std.ffi.CStr, flags: u32, inherit: i32, access: u32) -> u64 = "OpenDesktopA";
     fn set_thread_desktop(desktop: u64) -> i32 = "SetThreadDesktop";
     fn enum_display_devices_a(device: u64, index: u32, mut dd: DisplayDeviceA, flags: u32) -> i32 = "EnumDisplayDevicesA";
+    fn send_input(count: u32, @ptr inputs: [u8], size: i32) -> u32 = "SendInput";
+    fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics";
+    fn message_box_a(hwnd: u64, text: std.ffi.CStr, caption: std.ffi.CStr, flags: u32) -> i32 = "MessageBoxA";
 }
 
 pub shareable extern service Shell32 {

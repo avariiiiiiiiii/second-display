@@ -839,3 +839,10 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - `orchestrator.blood` + `--auto`: цикл power.flag → adb devices → readiness → `vdd_enable` → ephemeral listener → `adb reverse tcp:27315 tcp:<port>` → launch client → accept → HELLO/READY → PING каждые 2 с.
 - `blood check` ok, `blood test` 6/6, `blood build` ok, `--probe` работает.
 - Остаётся: трей, detach фантомов/дебаунс VDD, ввод, DXGI capture, MF HEVC encoder, видео/курсор, установщик.
+
+
+## 2026-12-27: host-blood input module
+
+- `input.blood`: `SendInput` mouse/touch (`INPUT_MOUSE`, absolute+virtualdesk mapping, DOWN/UP/MOVE) и клавиатура (`INPUT_KEYBOARD`, VK, KEYEVENTF_KEYUP), таблица Android→VK для букв/цифр/Enter/Back/Delete/Space/Tab/стрелок, сборка 40-байтных INPUT-буферов.
+- `blood test`: **9/9**, `blood check` ok, `blood build` ok.
+- Ввод пока не подключён к серверному циклу (нет чтения TOUCH/KEY из сокета).

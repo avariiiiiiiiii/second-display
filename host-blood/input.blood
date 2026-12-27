@@ -1,0 +1,114 @@
+namespace blood_host
+
+pub const INPUT_MOUSE: u32 = 0
+pub const INPUT_KEYBOARD: u32 = 1
+pub const MOUSEEVENTF_MOVE: u32 = 0x0001
+pub const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002
+pub const MOUSEEVENTF_LEFTUP: u32 = 0x0004
+pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000
+pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000
+pub const KEYEVENTF_KEYUP: u32 = 0x0002
+pub const SM_XVIRTUALSCREEN: i32 = 76
+pub const SM_YVIRTUALSCREEN: i32 = 77
+pub const SM_CXVIRTUALSCREEN: i32 = 78
+pub const SM_CYVIRTUALSCREEN: i32 = 79
+
+pub fn mouse_input(flags: u32, norm_x: u32, norm_y: u32) -> Vec<u8> {
+    let b: Vec<u8> = Vec.new()
+    b.push_u32_le(INPUT_MOUSE)
+    b.push_u32_le(0u32)
+    b.push_u32_le(norm_x)
+    b.push_u32_le(norm_y)
+    b.push_u32_le(0u32)
+    b.push_u32_le(flags)
+    b.push_u32_le(0u32)
+    b.push_u32_le(0u32)
+    b.push_u64_le(0u64)
+    b
+}
+
+pub fn key_input(vk: u16, up: bool) -> Vec<u8> {
+    let b: Vec<u8> = Vec.new()
+    b.push_u32_le(INPUT_KEYBOARD)
+    b.push_u32_le(0u32)
+    b.push_u32_le(vk.to_u32())
+    b.push_u32_le(if up { KEYEVENTF_KEYUP } else { 0u32 })
+    b.push_u32_le(0u32)
+    b.push_u32_le(0u32)
+    b.push_u64_le(0u64)
+    b.push_u64_le(0u64)
+    b
+}
+
+pub fn android_key_to_vk(code: u16) -> Option<u16> {
+    if code == 29u16 { return Option.Some(0x41u16) }
+    if code >= 29u16 && code <= 54u16 { return Option.Some(0x41u16 + (code - 29u16)) }
+    if code >= 7u16 && code <= 16u16 { return Option.Some(0x30u16 + (code - 7u16)) }
+    if code == 66u16 { return Option.Some(0x0Du16) }
+    if code == 67u16 { return Option.Some(0x08u16) }
+    if code == 4u16 { return Option.Some(0x1Bu16) }
+    if code == 62u16 { return Option.Some(0x20u16) }
+    if code == 61u16 { return Option.Some(0x09u16) }
+    if code == 19u16 { return Option.Some(0x26u16) }
+    if code == 20u16 { return Option.Some(0x28u16) }
+    if code == 21u16 { return Option.Some(0x25u16) }
+    if code == 22u16 { return Option.Some(0x27u16) }
+    Option.None
+}
+
+pub fn send_input(service: u32, bytes: Vec<u8>) -> u32 needs { User32 } {
+    if bytes.len() != 40u64 { return 0u32 }
+    User32.send_input(1u32, bytes.view_of(), 40i32)
+}
+
+pub fn inject_touch(action: u8, x: f32, y: f32, origin_x: i32, origin_y: i32, cap_w: i32, cap_h: i32) needs { User32 } {
+    if cap_w <= 0i32 || cap_h <= 0i32 { return }
+    let vx = User32.get_system_metrics(SM_XVIRTUALSCREEN)
+    let vy = User32.get_system_metrics(SM_YVIRTUALSCREEN)
+    let vw = User32.get_system_metrics(SM_CXVIRTUALSCREEN)
+    let vh = User32.get_system_metrics(SM_CYVIRTUALSCREEN)
+    if vw <= 1i32 || vh <= 1i32 { return }
+    let px: i32 = origin_x + (x * cap_w.to_f32()).to_i32()
+    let py: i32 = origin_y + (y * cap_h.to_f32()).to_i32()
+    let nx_i: i64 = ((px - vx).to_i64() * 65535i64) / (vw - 1i32).to_i64()
+    let ny_i: i64 = ((py - vy).to_i64() * 65535i64) / (vh - 1i32).to_i64()
+    let nx: u32 = if nx_i < 0i64 { 0u32 } else if nx_i > 65535i64 { 65535u32 } else { nx_i.to_u32() }
+    let ny: u32 = if ny_i < 0i64 { 0u32 } else if ny_i > 65535i64 { 65535u32 } else { ny_i.to_u32() }
+    let flags: u32 = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+    if action == 0u8 { flags = flags | MOUSEEVENTF_LEFTDOWN }
+    if action == 1u8 { flags = flags | MOUSEEVENTF_LEFTUP }
+    let b = mouse_input(flags, nx, ny)
+    let _ = send_input(INPUT_MOUSE, b)
+}
+
+pub fn inject_key(action: u8, android_code: u16) needs { User32 } {
+    let vk = match android_key_to_vk(android_code) { .Some(v) => v, .None => return }
+    let up = action == 1u8
+    let b = key_input(vk, up)
+    let _ = send_input(INPUT_KEYBOARD, b)
+}
+
+test "mouse input is 40 bytes with flags at offset 20" {
+    let b = mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 100u32, 200u32)
+    assert b.len() == 40u64
+    assert read_u32_le(b.view_of(), 0u64) == INPUT_MOUSE
+    assert read_u32_le(b.view_of(), 8u64) == 100u32
+    assert read_u32_le(b.view_of(), 12u64) == 200u32
+    assert read_u32_le(b.view_of(), 20u64) == (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
+}
+
+test "key input sets vk and keyup flag" {
+    let b = key_input(0x41u16, true)
+    assert b.len() == 40u64
+    assert read_u32_le(b.view_of(), 0u64) == INPUT_KEYBOARD
+    assert read_u32_le(b.view_of(), 8u64) == 0x41u32
+    assert read_u32_le(b.view_of(), 12u64) == KEYEVENTF_KEYUP
+}
+
+test "android keycodes map" {
+    assert android_key_to_vk(29u16) == Option.Some(0x41u16)
+    assert android_key_to_vk(54u16) == Option.Some(0x5Au16)
+    assert android_key_to_vk(7u16) == Option.Some(0x30u16)
+    assert android_key_to_vk(66u16) == Option.Some(0x0Du16)
+    assert android_key_to_vk(999u16) is Option.None
+}

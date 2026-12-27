@@ -12,7 +12,7 @@ Package {
             "GetExitCodeProcess", "ReadFile", "Sleep", "QueryPerformanceCounter",
             "QueryPerformanceFrequency", "OpenDesktopA", "SetThreadDesktop",
             "EnumDisplayDevicesA", "IsUserAnAdmin", "ShellExecuteA", "wsprintfA",
-            "GetStdHandle", "SetConsoleCtrlHandler"
+            "GetStdHandle", "SetConsoleCtrlHandler", "SendInput", "MessageBoxA", "GetSystemMetrics"
         ]
         common: Link { libs: ["kernel32", "user32", "shell32", "psapi", "advapi32"] }
     }
