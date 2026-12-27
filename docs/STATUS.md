@@ -930,3 +930,31 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - End-to-end `--auto` с реальным планшетом/VDD: планшет рапортует «Screen is off / asleep»; живой планшет/VDD/scheduled tasks не трогались.
 - Adaptive fps выбирается по HELLO refresh на старте сессии (без CONFIG 0x30 на лету, фаза 2).
 - ICodecAPI ForceKeyFrame/GOP на Intel MFT не даёт IDR, поэтому периодический keyframe сейчас обеспечивается fallback-пересозданием энкодера (1.5 с таймаут).
+
+
+## 2026-12-28: host-blood milestone 11 — GPU zero-copy DXGI→VPP→NV12→HEVC, --cpu fallback, leak fix, selftest-gpu
+
+Код и упаковка: коммит `0ea0d6e` (`0ea0d6e2bca503fcb861e41735481ccd032ba0df`).
+
+Сделано:
+- **GPU zero-copy конвейер (по умолчанию)**:
+  - `dxgi.blood`: `DxgiSession` держит постоянную DEFAULT-текстуру BGRA `gpu_tex` (SHADER_RESOURCE|RENDER_TARGET); `dxgi_grab_gpu` копирует кадр GPU→GPU и возвращает `1` свежий / `2` повтор прошлого / `0` кадра ещё нет / `-1` ошибка текстуры; декодирование курсора общее с CPU-путём через `dxgi_acquire`; на D3D11-устройстве включается multithread protection (`ID3D11Multithread::SetMultithreadProtected`) для zero-copy MFT.
+  - `gpu_convert.blood`: `ID3D11VideoProcessor` BGRA→NV12, кольцо из 8 NV12-текстур + output views, кэшируемый input view, full-range RGB вход и **BT.601 limited (16..235) выход** (bitfield `0x10`, совпадает с коэффициентами CPU-пути). `--selftest-gpu` сравнивает NV12 VPP с CPU `bgra_to_nv12_ptr` на живом кадре: `y=26..235 u=86..191 y_mad_x100=0 uv_mad_x100=6` (средняя абсолютная разница 0.00 по Y и 0.06 по UV).
+  - `hevc.blood`: `hevc_open_ex(..., d3d_device)` — `MFCreateDXGIDeviceManager`, `ResetDevice`, `MFT_MESSAGE_SET_D3D_MANAGER`; `hevc_submit_texture` подаёт NV12-текстуру кольца напрямую через `MFCreateDXGISurfaceBuffer` + `IMF2DBuffer::GetContiguousLength` + сэмпл + `ProcessInput` без копии в RAM. `hevc_close` шлёт `SET_D3D_MANAGER(0)`, вызывает `IMFShutdown` и отпускает device manager до transform — устранена утечка MFT/D3D при пересоздании энкодера (было ~+80 МБ и ~+36..50 хендлов на rebuild; на 16-секундной GPU-сессии с 4 rebuild'ами стабильно ~210-280 МБ private bytes и ~400-417 хендлов; CPU-сессия 16 с: ~187-230 МБ и 397-412).
+  - `orchestrator.blood`: `--listen-stream-test` и `--auto` используют один `stream_loop`; GPU включён по умолчанию, каждый тик отправляет свежую NV12-текстуру (при статичном рабочем столе повторяется последний кадр); при сбое VPP/GPU-энкодера/конвертации конвертер закрывается, открывается CPU-энкодер и поток продолжается на CPU-пути. В `STREAM-TEST` добавлены `gpu=`, `gpu_frames=`, `gpu_fallback=`, `vpp_err=`.
+  - `options.blood`: `--cpu` принудительно включает CPU-путь; дефолт — GPU zero-copy. Тесты: layout'ы VPP (`size_of` 40/16/8/72), константы цветового пространства, константы DXGI manager, опция `--cpu` — итого **27/27**.
+- **CLI/смоук**: добавлены `--selftest-gpu [frames]`, проверки GPU по умолчанию и `--cpu` в `smoke.ps1`.
+
+Тесты/смоук (2026-12-28):
+- `blood check` — ok; `blood test` — **27/27**; `blood build blood_host.main -o host-blood.exe` — ok; `host-blood\smoke.ps1` — **SMOKE OK**.
+- `--selftest-gpu 12`: `gpu selftest ok=true stage=ok hr=0 hw=true 1920x1080 frames=12 bytes=227669 keyframes=1 vpp_hr=0 y=26..235 u=86..191 y_mad_x100=0 uv_mad_x100=6`.
+- `--listen-stream-test 6` (GPU default): `READY=1920x1080@30 video=139 payloadBytes=4001268 keyframes=2 cursors=1 cursorBgraBytes=9216 pings=3 gpuFrames=142`; хост: `frames=139 bytes=4000017 keyframes=2 rebuilds=1 kf_forced=2 enc_fault=0 cap_err=0 enc_hr=0 gpu=1 gpu_frames=142 gpu_fallback=0 vpp_err=0`.
+- `--listen-stream-test 5 --cpu`: `frames=116 bytes=4120088 keyframes=2 rebuilds=1 kf_forced=2 gpu=0 gpu_frames=0 gpu_fallback=0 vpp_err=0`.
+- `--listen-stream-test 2 --fps 15 --bitrate 16` (GPU): `READY=1920x1080@15`, `frames=23 bytes=1066700 keyframes=1 rebuilds=0 kf_forced=1 gpu=1 gpu_frames=24 gpu_fallback=0 vpp_err=0`.
+- Долгий прогон 16 с (4 rebuild'а): GPU `frames=432 bytes=15600140 keyframes=4 rebuilds=4 kf_forced=5 gpu=1 gpu_frames=442 gpu_fallback=0 vpp_err=0`, память/хендлы без роста после прогрева.
+
+Остаётся / заблокировано:
+- End-to-end `--auto` с реальным планшетом/VDD по-прежнему не проверен живьём: планшет рапортует «Screen is off / asleep», планшет/VDD/scheduled tasks не трогались; `--auto` использует тот же `session_run`/`stream_loop` с GPU и fallback.
+- Fallback на CPU при сбое инициализации GPU/VPP реализован, но на этом Intel iGPU VPP/GPU MFT инициализируются успешно, поэтому CPU-путь проверен живьём через `--cpu`, а не через искусственный отказ VPP.
+- Adaptive fps остаётся стартовым по HELLO refresh: в `docs/PROTOCOL.md` `0x30 CONFIG` только зарезервирован без payload, Android-клиент его не шлёт, а в хостах `0x30` уже занят PING — обработка CONFIG на лету не добавлялась.
+- Intel hardware MFT по-прежнему принимает `ICodecAPI::SetValue(AVEncVideoForceKeyFrame/GOP)` с S_OK, но не выдаёт новый IDR; периодический keyframe гарантируется fallback-пересозданием через 1.5 с (GPU MFT прогрев ~0.6-0.8 с, поэтому второй keyframe приходит к ~4.9-5.2 с; GPU-смоук сессия 6 с).
