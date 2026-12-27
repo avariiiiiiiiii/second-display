@@ -173,7 +173,7 @@
 
 ## 5. Мульти-ОС и кроссплатформенность (Multi-OS)
 
-**Фактическое состояние (аудит 27.12.2026):** хост существует только под **Windows x64** (все 6 реализаций: Win32/DXGI Desktop Duplication/Media Foundation/MttVDD/Task Scheduler); Android-клиент — только **Android arm64-v8a** (minSdk 26, targetSdk 34). Linux, macOS, Windows ARM64 и iOS не поддерживаются. Протокол обмена (TCP 27315, HELLO/READY/VIDEO/CURSOR/TOUCH/KEY/PING, HEVC Annex-B) от ОС не зависит, но код хостов привязан к Win32.
+**Фактическое состояние (аудит 27.12.2026):** хост существует только под **Windows x64** (все 6 реализаций: Win32/DXGI Desktop Duplication/Media Foundation/MttVDD/Task Scheduler); Android-клиент — **Android 8.0+ (minSdk 26, targetSdk 34), 4 ABI** (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`). Linux, macOS, Windows ARM64 и iOS не поддерживаются. Протокол обмена (TCP 27315, HELLO/READY/VIDEO/CURSOR/TOUCH/KEY/PING, HEVC Annex-B) от ОС не зависит, но код хостов привязан к Win32.
 
 - [x] **Windows x64:** Windows 10 x64 (20H2+) и Windows 11 x64; проверено на Windows 11 build 26200 (Intel Iris Xe): все 6 движков собираются и работают.
 - [ ] **Хост под Linux:** не реализован. Нужны отдельные бэкенды: захват (PipeWire/portal или X11 + DMA-BUF), HEVC-энкодер (VA-API/NVENC), виртуальный дисплей (DRM lease/EDID или xrandr/wlr), инъекция ввода (uinput/libei), автозапуск (systemd --user), путь к `adb` без `.exe`, логи в `$XDG_STATE_HOME`/`~/.local/state`, пакеты `.deb`/`.rpm`/AppImage.
@@ -182,29 +182,29 @@
 - [ ] **Windows ARM64:** бинарники только x64 (Inno Setup `ArchitecturesAllowed=x64compatible`, Zig `-target x86_64-windows-gnu`, Rust x64); нативных ARM64-сборок нет (на ARM-Windows возможна только эмуляция x64).
 - [x] **Android-клиент:** Android 8.0+ (minSdk 26, targetSdk 34), APK теперь содержит **4 ABI**: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` (27.12.2026, `scripts\build-client-android.ps1`); абсолютный путь к NDK из `client-rs\.cargo\config.toml` удалён — NDK ищется через `ANDROID_HOME`/`local.properties`/`-NdkDir`.
 - [ ] **iOS/iPadOS-клиент:** не реализован (нужны VideoToolbox, Network.framework, транспорт без `adb` — Wi-Fi/USB-C).
-- [ ] **Кроссплатформенная сборка и CI:** матрица ОС (Windows/Linux/macOS) для сборки хостов, юнит-тестов и APK отсутствует; сборка APK на Linux-раннере не проверялась.
-- [ ] **Релизные артефакты под каждую ОС:** в GitHub Release должны лежать бинарники под каждую поддерживаемую ОС (Windows — установщики `.exe`, Android — `.apk`; при поддержке Linux/macOS — `.deb`/`.rpm`/AppImage и `.dmg`/`.pkg`), с контрольными суммами.
+- [~] **Кроссплатформенная сборка и CI:** добавлен CI на `windows-latest` (тесты, 6 хостов, APK, 6 установщиков, `.github/workflows/ci.yml`, 27.12.2026); матрицы Linux/macOS нет (сами хосты под них не реализованы).
+- [x] **Релизные артефакты под каждую поддерживаемую ОС:** в GitHub Release `v1.0.0` прикреплены 6 установщиков Windows `.exe`, Android `app-debug.apk` (4 ABI) и `SHA256SUMS`; Linux/macOS/iOS не поддерживаются и потому не заявлены.
 
 ## 6. Релиз и дистрибуция (Release Engineering)
 
 - [x] **Сборка всех установщиков одной командой:** `scripts\build-installers.ps1` собирает 6 целей (`Asm, HolyC, CSharp, Rust, Native-Rust, Zig`) и кладёт `.exe` в `releases\`; `-SkipHostBuild` перепаковывает без пересборки хоста.
 - [x] **Состав установщика:** внутри каждого `.exe` — бинарник хоста (+ алиас `SecondDisplay.Host.exe`), `seconddisplay.ico`, `platform-tools` (adb + 2 dll), `app-debug.apk`, `seconddisplay-setup.ps1`. Проверено на staging Zig (27.12); у остальных собирается тем же кодом `build-installers.ps1`.
 - [x] **Бинарники не хранятся в git:** `releases\` в `.gitignore`; артефакты — локально/в Release assets.
-- [ ] **Бинарники в GitHub Release (обязательно):** каждый релиз = тег + GitHub Release, в котором прикреплены **собранные бинарники**: установщики `.exe` затронутых движков + `app-debug.apk` (и, при необходимости, portable-бинарник хоста). Не только исходники/описание и не только локальная папка `releases\`. **Сейчас не выполнено:** на GitHub есть только `v0.1-debug` от 19.08.2026 с одним APK; шесть декабрьских установщиков (Native Rust 0.1.5, Asm/C#/HolyC/Rust/Zig 1.0.0) не опубликованы.
-- [ ] **Ассеты релиза = проверенные локальные артефакты:** имена, версии и размеры совпадают с `releases\`, APK внутри установщиков совпадает с `releases\android\app-debug.apk`, старые версии в релиз не попадают.
-- [ ] **Контрольные суммы:** рядом с ассетами публикуется `SHA256SUMS` (или хэши в notes); хэши считаются с уже собранных `.exe`/`.apk`.
-- [ ] **Подпись кода Authenticode:** `host-*.exe` и установщики подписаны (сейчас `Get-AuthenticodeSignature`: `NotSigned` у установщика Native Rust 0.1.5 и Zig-хоста).
+- [x] **Бинарники в GitHub Release (обязательно):** GitHub Release **v1.0.0** (27.12.2026) содержит 6 собранных установщиков `.exe` (Asm, C#, HolyC, Native Rust, Rust, Zig), `app-debug.apk` и `SHA256SUMS`.
+- [x] **Ассеты релиза = проверенные локальные артефакты:** имена/размеры совпадают с `releases\`, APK внутри установщиков собран из `releases\android\app-debug.apk` (4 ABI), старые версии в v1.0.0 не попали.
+- [x] **Контрольные суммы:** `releases\SHA256SUMS` (SHA-256 всех 6 `.exe` и `.apk`) сформирован и прикреплён к GitHub Release v1.0.0; пересчитан после пересборки HolyC-установщика с `requireAdministrator`.
+- [ ] **Подпись кода Authenticode:** не выполнено — доверенного сертификата кода нет (в хранилище только WDK/драйверные тестовые сертификаты с непроверяемой цепочкой); установщики и хосты `NotSigned`.
 - [ ] **CI:** сборка 6 хостов + юнит-тесты + APK + установщики на push/тег (GitHub Actions или аналог); сейчас `.github/workflows` отсутствует.
-- [~] **Версионирование:** Native Rust — `0.1.5`, остальные — `1.0.0`; `build-installers.ps1` по умолчанию берёт `-Version 1.0.0` (для Native Rust версию надо передавать явно и не перезаписывать 0.1.5 без бампа). Правило «версия установщика = тег релиза» не зафиксировано жёстко.
+- [x] **Версионирование:** все 6 установщиков в релизе — **1.0.0**, тег и GitHub Release — **v1.0.0**; `build-installers.ps1` по умолчанию `-Version 1.0.0`. Старые локальные файлы Native Rust 0.1.x в релиз не входят.
 - [x] **Индекс релизов:** `releases\README.md` — таблица актуальных артефактов, команды сборки и журнал; обновлён 27.12.2026 (6 установщиков).
-- [ ] **Release notes и smoke-проверка скачанного:** заметки к GitHub Release (изменения, известные ограничения) и проверка установки именно скачанного из релиза `.exe` на чистой машине/профиле (silent install, `-PushApk`, запуск).
+- [~] **Release notes и smoke-проверка скачанного:** release notes к v1.0.0 опубликованы (артефакты, новое, известные ограничения); хэши скачанных ассетов сверены с `SHA256SUMS`; полноценная установка скачанного `.exe` на чистой машине/профиле с `-PushApk` не выполнялась (нужны права администратора и планшет).
 
 ---
 
 ## 7. Тестирование и проверка (Testing)
 
 - [x] **Есть автотесты:** Android `AdbGuardStateMachineTest` (8/8, 24.12.2026), `host-native-rs` `device_readiness` (3/3, 27.12.2026, `cargo test`), C# `DeviceReadinessTests` + `UdpPacketizerTests`.
-- [~] **Покрытие тестами:** у `host-rs`, `host-zig`, `host-holyc`, `host-asm` юнит-тестов нет; автотесты не запускаются в CI.
+- [~] **Покрытие тестами:** юнит-тесты есть у `host-native-rs` (3 readiness), `host-rs` (3 readiness, добавлено 27.12.2026), C# (`DeviceReadinessTests` + `UdpPacketizerTests`), Android (`AdbGuardStateMachineTest`, 8/8); у `host-zig`, `host-holyc`, `host-asm` юнит-тестов нет. Все тесты запускаются в CI (Host unit tests / Gradle testDebugUnitTest).
 - [x] **Живая проверка стрима и задержки (02.12.2026):** 29.7 fps, e2e 19–22 мс (после фикса дренажа декодера), reconnect без `stalled`; зафиксировано в `docs/status.md`.
 - [ ] **E2E smoke-сценарий на релиз:** реальный планшет — стрим, тач, клавиатура, курсор, трей (вкл/выкл/выход), переподключение, ADB Guard, установка с `-PushApk`.
 - [ ] **Soak-тест:** ≥ 1 часа непрерывного стрима без роста commit/heap (после фикса `ManuallyDrop` замер 2 мин плоский, длинного прогона нет).

@@ -773,3 +773,24 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - iOS/iPadOS-клиент не реализован; кроссплатформенного CI нет; релизные ассеты под каждую ОС — требование добавлено.
 
 Итого по чек-листу: **138 пунктов** (без матрицы): **97 `[x]`, 23 `[~]`, 18 `[ ]`**.
+
+
+## 2026-12-27 (вечер): проход по чек-листу — паритет всех 6 хостов, релиз 1.0.0
+
+**Сделано по пунктам чек-листа (кроме драйвера):**
+- **Установщики:** Native Rust получил `[Run] postinstall` и галочку autostart; все 6 `.iss` передают `-PurgeLogs` при удалении (setup.ps1 удаляет `*.log`/`*.log.prev*` из `%LOCALAPPDATA%\SecondDisplay`, оставляя общий `enabled.flag`); `build-installers.ps1` ищет `mt.exe` в установленном Windows SDK и собирает Native Rust из его каталога (чтобы применился `.cargo/config.toml` с `requireAdministrator`).
+- **Паритет хостов:** `OpenDesktopA`+`SetThreadDesktop` добавлены в C# (`DxgiCapture.cs`) и `host-rs` (`dxgi.rs`); программный HEVC-фоллбэк (`MFT_ENUM_FLAG_ALL`) добавлен в `host-rs`, `host-native-rs`, `host-asm`; эфемерный listen-порт + `adb reverse tcp:27315 tcp:<host_port>` теперь у всех 6 (C#, `host-rs`, Zig, HolyC, asm; Native Rust был); C# и `host-rs` больше не делают `RestartServer("startup")` (стартуют adb только при пустом списке устройств); UAC-`requireAdministrator` в манифестах Native Rust, asm, HolyC (C#/host-rs уже были), Zig — `IsUserAnAdmin`+`ShellExecuteA("runas")`; memory watchdog (commit >8000 МБ или Working Set >300 МБ → exit 1) теперь во всех 6; `WS_POPUP` добавлен в трей Native Rust и HolyC; `stop_client` из трея добавлен в asm; лог-ротация `.prev` теперь во всех 6 (C# через `File.Move`, Zig/HolyC/asm — rename/MoveFileExA); `--bitrate 12..20` и `--fps 30/60/90/120` в C#/Rust/Zig (asm/HolyC — фиксированные 12 Мбит/с/30 fps); `host-rs` получил строгий парсер готовности и 3 юнит-теста (`cargo test`: 3/3), panic hook и проверку `DxgiCapture` в `--probe`; Zig — High priority, файловый лог с ротацией, memory watchdog.
+- **asm:** синглтон-мьютекс `Global\SecondDisplayHost`; PING 2 с; stall-watchdog >6 с без видео; memory watchdog; `am force-stop` клиента из трея; ротация лога; программный HEVC-фоллбэк; эфемерный порт (`getsockname`+`wsprintfA`); `/MANIFESTUAC:requireAdministrator`; `build.ps1` ищет vcvars64 через известные пути и vswhere.
+- **HolyC:** `WS_POPUP`; High priority; ротация лога; memory watchdog; эфемерный порт (`getsockname`); `psapi` в prelude; `requireAdministrator`; vcvars64 discovery.
+- **Android:** `scripts\build-client-android.ps1` собирает `client-rs` под 4 ABI (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) без абсолютных путей к NDK; APK пересобран (5,81 МБ, 4 `.so`), юнит-тесты Gradle и сборка APK прошли.
+- **Релиз:** собраны и проверены все 6 установщиков версии **1.0.0** (Native Rust теперь тоже 1.0.0), `releases/README.md` обновлён, `releases/SHA256SUMS` сформирован; создан GitHub Release **v1.0.0** с 6 установщиками, APK и SHA256SUMS.
+- **CI:** добавлен `.github/workflows/ci.yml` (windows-latest: cargo/dotnet тесты, сборка Zig/asm/HolyC/Android 4 ABI, Gradle тесты+APK, 6 установщиков, upload artifacts). Первые запуски упали на `android-actions/setup-android` (пакет `tools` удалён из SDK) — исправлено на `packages: 'platform-tools'`.
+
+**Проверки:** `cargo test` host-native-rs 3/3, host-rs 3/3; `dotnet build/publish` C# 0 ошибок; `host-zig\build.ps1`, `host-asm\build.ps1`, `host-holyc\build.ps1` — успешно; `build-client-android.ps1` — 4 `.so`; Gradle `:app:testDebugUnitTest :app:assembleDebug` — BUILD SUCCESSFUL; `build-installers.ps1 -Version 1.0.0` — 6 установщиков, все >5 МБ.
+
+**Открыто (честные ограничения):**
+- Доверенного сертификата Authenticode нет (в хранилище только тестовые WDK/драйверные, цепочка не доверена) — установщики `NotSigned`.
+- Хосты под Linux/macOS, Windows ARM64 и iOS-клиент не реализованы (нет ОС/тулчейна/устройств для разработки и проверки; раздел 5 чек-листа).
+- Адаптивный битрейт по пропускной способности не реализован (только настраиваемый 12–20 в C#/Rust/Zig; asm/HolyC — 12).
+- E2E-smoke на реальном планшете и часовой soak-тест не прогонялись в этой сессии (USB-планшет `d73f5cf6` в статусе `unauthorized`; нужен тап «Allow USB debugging» на планшете).
+- Перехват падений в лог есть у C# и обоих Rust-хостов; у Zig/HolyC/asm нет; юнит-тесты у Zig/HolyC/asm отсутствуют.

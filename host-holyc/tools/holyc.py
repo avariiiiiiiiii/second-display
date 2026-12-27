@@ -234,7 +234,7 @@ def compile_holyc(source_file, output_exe, vcvars_path=None, c_only=False, verbo
         return 1
 
     obj_file = os.path.join(out_dir, "holyc_transpiled.obj")
-    cmd = f'call "{vcvars_path}" >nul && cl /nologo /O2 /W3 /TP /D_CRT_SECURE_NO_WARNINGS /Fo"{obj_file}" /Fe"{output_exe}" "{cpp_file}" /link /SUBSYSTEM:WINDOWS windowsapp.lib d3d11.lib dxgi.lib user32.lib gdi32.lib ole32.lib ws2_32.lib mfplat.lib mfuuid.lib /MANIFEST:EMBED "/MANIFESTUAC:level=\'asInvoker\' uiAccess=\'false\'"'
+    cmd = f'call "{vcvars_path}" >nul && cl /nologo /O2 /W3 /TP /D_CRT_SECURE_NO_WARNINGS /Fo"{obj_file}" /Fe"{output_exe}" "{cpp_file}" /link /SUBSYSTEM:WINDOWS windowsapp.lib d3d11.lib dxgi.lib user32.lib gdi32.lib ole32.lib ws2_32.lib mfplat.lib mfuuid.lib /MANIFEST:EMBED "/MANIFESTUAC:level=\'requireAdministrator\' uiAccess=\'false\'"'
 
     if verbose:
         print(f"[holyc.py] Executing: {cmd}")
