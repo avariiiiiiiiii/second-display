@@ -3,7 +3,7 @@
 Parallel port of the SecondDisplay host written in [Blood](https://blood-lang.org/) (0.0.25, pre-alpha).
 Built side-by-side with the other hosts; the working host is untouched.
 
-## Status (milestone 7, 2026-12-27)
+## Status (milestone 8, 2026-12-27)
 
 Working and tested:
 - Win32 FFI surface (kernel32/user32/shell32/psapi) — mutex, priority, desktop bind, UAC check;
@@ -23,8 +23,9 @@ Server loop now reads TOUCH (0x20) / KEY (0x22) packets and injects them via Sen
 Monitor enumeration via `EnumDisplayDevicesA` (`DisplayDeviceA` layout, cb=424) works: `--probe` lists active monitors and detects MTT/VDD.
 
 - COM layer via `@indirect` ops works: `dxgi.blood` creates `IDXGIFactory1` via `CreateDXGIFactory1` and enumerates adapters (`--dxgi-test` → 2 adapters on this machine).
+- **DXGI Desktop Duplication capture works**: `--dxgi-capture-test` → `EnumOutputs` → `QueryInterface(IDXGIOutput1)` → `DuplicateOutput` → `D3D11CreateDevice` (BGRA|VIDEO) → `AcquireNextFrame` → `QueryInterface(ID3D11Texture2D)` → staging texture → `CopyResource` → `Map(READ)` → checksum → `Unmap`/`ReleaseFrame`; live run: `hr=0 copy_hr=0 pitch=7680 sum=400057 1920x1080`.
 
-Not ported yet: DXGI desktop duplication/output capture, Media Foundation HEVC encoder, video/cursor streaming, tray icon, VDD detach-phantom/debounce, installer.
+Not ported yet: Media Foundation HEVC encoder, BGRA→NV12 conversion in the live loop, video/cursor streaming, tray icon, VDD detach-phantom/debounce, installer.
 
 ## Build
 

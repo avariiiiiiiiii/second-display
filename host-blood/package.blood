@@ -12,8 +12,8 @@ Package {
             "GetExitCodeProcess", "ReadFile", "Sleep", "QueryPerformanceCounter",
             "QueryPerformanceFrequency", "OpenDesktopA", "SetThreadDesktop",
             "EnumDisplayDevicesA", "IsUserAnAdmin", "ShellExecuteA", "wsprintfA",
-            "GetStdHandle", "SetConsoleCtrlHandler", "SendInput", "MessageBoxA", "GetSystemMetrics", "send", "CreateDXGIFactory1", "@indirect"
+            "GetStdHandle", "SetConsoleCtrlHandler", "SendInput", "MessageBoxA", "GetSystemMetrics", "send", "CreateDXGIFactory1", "D3D11CreateDevice", "@indirect"
         ]
-        common: Link { libs: ["kernel32", "user32", "shell32", "psapi", "advapi32", "ws2_32", "dxgi"] }
+        common: Link { libs: ["kernel32", "user32", "shell32", "psapi", "advapi32", "ws2_32", "dxgi", "d3d11"] }
     }
 }

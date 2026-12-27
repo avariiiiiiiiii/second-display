@@ -37,6 +37,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         std.sys.Stdio.write_out("dxgi adapters=${n}\n")?
         return 0u8
     }
+    if arg0 == "--dxgi-capture-test" {
+        let v = provide { std.Unsafe } { provide { Dxgi } { provide { ComCall } { dxgi_capture_probe() } } }
+        std.sys.Stdio.write_out("capture hr=${v.hr} copy_hr=${v.copy_hr} data=${v.data} pitch=${v.pitch} sum=${v.sum} ${v.width}x${v.height}\n")?
+        return 0u8
+    }
     if arg0 == "--listen-test" {
         let pings = std.sys.Env.arg(1u64) ?? "2"
         let n = std.num.parse_u64(pings.trim()) ?? 2u64

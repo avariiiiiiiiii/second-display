@@ -4,16 +4,83 @@ namespace blood_host
 @repr(C)
 pub struct PtrOut { pub value: u64 }
 
+@derive(Copy)
+@repr(C)
+pub struct U32Out { pub value: u32 }
+
+@derive(Copy)
+@repr(C)
+pub struct RectI { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+
+@derive(Copy)
+@repr(C)
+pub struct OutputDesc {
+    pub device_name: [u16; 32],
+    pub desktop: RectI,
+    pub attached: i32,
+    pub rotation: u32,
+    pub monitor: u64,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct FrameInfo {
+    pub last_present: i64,
+    pub last_mouse: i64,
+    pub accumulated: u32,
+    pub rects_coalesced: i32,
+    pub protected: i32,
+    pub pointer_x: i32,
+    pub pointer_y: i32,
+    pub pointer_visible: i32,
+    pub meta_size: u32,
+    pub shape_size: u32,
+    pub pad: u32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct TexDesc {
+    pub width: u32,
+    pub height: u32,
+    pub mip_levels: u32,
+    pub array_size: u32,
+    pub format: u32,
+    pub sample_count: u32,
+    pub sample_quality: u32,
+    pub usage: u32,
+    pub bind_flags: u32,
+    pub cpu_access: u32,
+    pub misc: u32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct MappedSub { pub data: u64, pub row_pitch: u32, pub depth_pitch: u32 }
+
 pub shareable extern service Dxgi {
     fn create_dxgi_factory1(@ptr iid: [u8], mut out: PtrOut) -> i32 = "CreateDXGIFactory1";
+    fn d3d11_create_device(adapter: u64, driver_type: u32, software: u64, flags: u32, @ptr levels: [u32], level_count: u32, sdk: u32, mut device: PtrOut, mut feature_level: U32Out, mut context: PtrOut) -> i32 = "D3D11CreateDevice";
 }
 
 pub shareable extern service ComCall {
     @indirect fn release(fp: u64, obj: u64) -> i32;
     @indirect fn enum_adapters1(fp: u64, obj: u64, index: u32, mut out: PtrOut) -> i32;
+    @indirect fn query_interface(fp: u64, obj: u64, @ptr iid: [u8], mut out: PtrOut) -> i32;
+    @indirect fn adapter_enum_outputs(fp: u64, obj: u64, index: u32, mut out: PtrOut) -> i32;
+    @indirect fn output_get_desc(fp: u64, obj: u64, mut desc: OutputDesc) -> i32;
+    @indirect fn duplicate_output(fp: u64, obj: u64, device: u64, mut out: PtrOut) -> i32;
+    @indirect fn acquire_next_frame(fp: u64, obj: u64, timeout_ms: u32, mut info: FrameInfo, mut out: PtrOut) -> i32;
+    @indirect fn release_frame(fp: u64, obj: u64) -> i32;
+    @indirect fn device_create_texture2d(fp: u64, obj: u64, mut desc: TexDesc, sec: u64, mut out: PtrOut) -> i32;
+    @indirect fn context_copy_resource(fp: u64, ctx: u64, dst: u64, src: u64) -> i32;
+    @indirect fn context_map(fp: u64, ctx: u64, res: u64, sub: u32, map_type: u32, flags: u32, mut mapped: MappedSub) -> i32;
+    @indirect fn context_unmap(fp: u64, ctx: u64, res: u64, sub: u32) -> i32;
 }
 
-const IID_IDXGIFACTORY1: [u8; 16] = [0x78u8, 0xAE, 0x0A, 0x77, 0x6F, 0xF2, 0xBA, 0x4D, 0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87]
+pub const IID_IDXGIFACTORY1: [u8; 16] = [0x78u8, 0xAE, 0x0A, 0x77, 0x6F, 0xF2, 0xBA, 0x4D, 0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87]
+pub const IID_IDXGIOUTPUT1: [u8; 16] = [0xA8u8, 0xDE, 0xCD, 0x00, 0x9B, 0x93, 0x83, 0x4B, 0xA3, 0x40, 0xA6, 0x85, 0x22, 0x66, 0x66, 0xCC]
+pub const IID_ID3D11TEXTURE2D: [u8; 16] = [0xF2u8, 0xAA, 0x15, 0x6F, 0x08, 0xD2, 0x89, 0x4E, 0x9Au8, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9Cu8]
 
 pub fn com_slot(obj: u64, slot: u64) -> u64 needs { std.Unsafe } {
     let vtbl = std.ffi.Ptr<u64>.from_raw(obj).read()
@@ -38,4 +105,60 @@ pub fn dxgi_probe() -> u32 needs { Dxgi, ComCall, std.Unsafe } {
     }
     com_release(out.value)
     count
+}
+
+pub struct CaptureResult { pub hr: i32, pub data: u64, pub pitch: u32, pub sum: u64, pub width: u32, pub height: u32, pub copy_hr: i32 }
+
+pub fn dxgi_capture_probe() -> CaptureResult needs { Dxgi, ComCall, std.Unsafe } {
+    let factory = PtrOut { value: 0u64 }
+    if Dxgi.create_dxgi_factory1(IID_IDXGIFACTORY1[0u64..16u64], mut factory) < 0i32 || factory.value == 0u64 { return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let adapter = PtrOut { value: 0u64 }
+    if ComCall.enum_adapters1(com_slot(factory.value, 12u64), factory.value, 0u32, mut adapter) < 0i32 || adapter.value == 0u64 { com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let output = PtrOut { value: 0u64 }
+    if ComCall.adapter_enum_outputs(com_slot(adapter.value, 7u64), adapter.value, 0u32, mut output) < 0i32 || output.value == 0u64 { com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let output1 = PtrOut { value: 0u64 }
+    if ComCall.query_interface(com_slot(output.value, 0u64), output.value, IID_IDXGIOUTPUT1[0u64..16u64], mut output1) < 0i32 || output1.value == 0u64 { com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let desc = OutputDesc { device_name: [0u16; 32], desktop: RectI { left: 0i32, top: 0i32, right: 0i32, bottom: 0i32 }, attached: 0i32, rotation: 0u32, monitor: 0u64 }
+    let _ = ComCall.output_get_desc(com_slot(output.value, 7u64), output.value, mut desc)
+    let width: u32 = (desc.desktop.right - desc.desktop.left).to_u32()
+    let height: u32 = (desc.desktop.bottom - desc.desktop.top).to_u32()
+    if width == 0u32 || height == 0u32 { com_release(output1.value); com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let device = PtrOut { value: 0u64 }
+    let level = U32Out { value: 0u32 }
+    let context = PtrOut { value: 0u64 }
+    let levels: [u32; 3] = [0xB100u32, 0xB000u32, 0xA100u32]
+    if Dxgi.d3d11_create_device(adapter.value, 0u32, 0u64, 0x820u32, levels[0u64..3u64], 3u32, 7u32, mut device, mut level, mut context) < 0i32 || device.value == 0u64 || context.value == 0u64 { com_release(output1.value); com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let dup = PtrOut { value: 0u64 }
+    if ComCall.duplicate_output(com_slot(output1.value, 22u64), output1.value, device.value, mut dup) < 0i32 || dup.value == 0u64 { com_release(device.value); com_release(output1.value); com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let info = FrameInfo { last_present: 0i64, last_mouse: 0i64, accumulated: 0u32, rects_coalesced: 0i32, protected: 0i32, pointer_x: 0i32, pointer_y: 0i32, pointer_visible: 0i32, meta_size: 0u32, shape_size: 0u32, pad: 0u32 }
+    let resource = PtrOut { value: 0u64 }
+    let hr = ComCall.acquire_next_frame(com_slot(dup.value, 8u64), dup.value, 1000u32, mut info, mut resource)
+    if hr < 0i32 || resource.value == 0u64 { com_release(dup.value); com_release(device.value); com_release(output1.value); com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let texture = PtrOut { value: 0u64 }
+    if ComCall.query_interface(com_slot(resource.value, 0u64), resource.value, IID_ID3D11TEXTURE2D[0u64..16u64], mut texture) < 0i32 || texture.value == 0u64 { let _ = ComCall.release_frame(com_slot(dup.value, 14u64), dup.value); com_release(resource.value); com_release(dup.value); com_release(device.value); com_release(output1.value); com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let td = TexDesc { width: width, height: height, mip_levels: 1u32, array_size: 1u32, format: 87u32, sample_count: 1u32, sample_quality: 0u32, usage: 3u32, bind_flags: 0u32, cpu_access: 0x20000u32, misc: 0u32 }
+    let staging = PtrOut { value: 0u64 }
+    if ComCall.device_create_texture2d(com_slot(device.value, 5u64), device.value, mut td, 0u64, mut staging) < 0i32 || staging.value == 0u64 { let _ = ComCall.release_frame(com_slot(dup.value, 14u64), dup.value); com_release(texture.value); com_release(resource.value); com_release(dup.value); com_release(device.value); com_release(output1.value); com_release(output.value); com_release(adapter.value); com_release(factory.value); return CaptureResult { hr: -1i32, data: 0u64, pitch: 0u32, sum: 0u64, width: 0u32, height: 0u32, copy_hr: 0i32 } }
+    let copy_hr = ComCall.context_copy_resource(com_slot(context.value, 47u64), context.value, staging.value, texture.value)
+    let mapped = MappedSub { data: 0u64, row_pitch: 0u32, depth_pitch: 0u32 }
+    let hr_map = ComCall.context_map(com_slot(context.value, 14u64), context.value, staging.value, 0u32, 1u32, 0u32, mut mapped)
+    let sum: u64 = 0u64
+    if hr_map >= 0i32 && mapped.data != 0u64 {
+        let p = std.ffi.Ptr<u8>.from_raw(mapped.data)
+        let i: u64 = 0u64
+        let total: u64 = mapped.row_pitch.to_u64() * height.to_u64()
+        while i < total { sum = sum + p.read_at(i).to_u64(); i += 1024u64 }
+        let _ = ComCall.context_unmap(com_slot(context.value, 15u64), context.value, staging.value, 0u32)
+    }
+    let _ = ComCall.release_frame(com_slot(dup.value, 14u64), dup.value)
+    com_release(staging.value)
+    com_release(texture.value)
+    com_release(resource.value)
+    com_release(dup.value)
+    com_release(device.value)
+    com_release(output1.value)
+    com_release(output.value)
+    com_release(adapter.value)
+    com_release(factory.value)
+    CaptureResult { hr: hr_map, data: mapped.data, pitch: mapped.row_pitch, sum: sum, width: width, height: height, copy_hr: copy_hr }
 }

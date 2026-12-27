@@ -865,3 +865,11 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 - `dxgi.blood`: COM-вызовы через `@indirect` extern service (`com_slot` читает vtable через `std.ffi.Ptr<u64>`), `CreateDXGIFactory1` + `EnumAdapters1` + `Release`; `--dxgi-test` на машине: **dxgi adapters=2**.
 - `package.blood`: `"@indirect"`, `dxgi.dll`, `CreateDXGIFactory1`.
 - `blood check` ok, `blood build` ok.
+
+
+## 2026-12-27: host-blood DXGI Desktop Duplication capture
+
+- `dxgi.blood`: `dxgi_capture_probe()` — полный путь захвата кадра: фабрика → `EnumAdapters1` → `EnumOutputs` → `QI(IDXGIOutput1)` → `D3D11CreateDevice` (BGRA|VIDEO, 11_1/11_0/10_1) → `DuplicateOutput` → `AcquireNextFrame` → `QI(ID3D11Texture2D)` → staging `CreateTexture2D` (BGRA, CPU READ) → `CopyResource` → `Map(READ)` → контрольная сумма пикселей → `Unmap`/`ReleaseFrame` и освобождение COM-объектов.
+- Живой прогон `--dxgi-capture-test`: **hr=0 copy_hr=0 pitch=7680 sum=400057 1920x1080**.
+- `blood check` ok, `blood build` ok.
+- Дальше: BGRA→NV12 и Media Foundation HEVC-энкодер, видеопоток/курсор.
