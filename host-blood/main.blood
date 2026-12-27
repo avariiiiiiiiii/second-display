@@ -1,7 +1,7 @@
 namespace blood_host
 
 fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("SecondDisplay host-blood v0.1.0\n  --probe    show environment, adb devices and readiness\n  --version  print version\n")?
+    std.sys.Stdio.write_out("SecondDisplay host-blood v1.2.0\n  --auto              auto loop (tablet detection, VDD, stream)\n  --probe             show environment, adb devices and readiness\n  --dxgi-test         list DXGI adapters\n  --dxgi-capture-test capture one frame\n  --vdd-test          show VDD phantoms and detach\n  --selftest-hevc [frames]\n  --listen-test [pings]\n  --listen-stream-test [secs]\n  --tray-test [secs]\n  --fps N|auto        fixed fps or adaptive (default auto)\n  --max-fps N         adaptive fps cap (default 30)\n  --bitrate N         bitrate Mbps 12..20 (default 12)\n  --version           print version\n")?
 }
 
 fn probe(adm: bool) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -21,8 +21,9 @@ fn probe(adm: bool) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
     let arg0 = std.sys.Env.arg(0u64) ?? ""
+    let opts = parse_options()
     if arg0 == "--version" {
-        std.sys.Stdio.write_out("host-blood 0.1.0\n")?
+        std.sys.Stdio.write_out("host-blood 1.2.0\n")?
         return 0u8
     }
     if arg0 == "--help" || arg0 == "-h" {
@@ -30,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
         return 0u8
     }
     if arg0 == "--auto" {
-        return provide { std.Unsafe } { provide { K32 } { provide { Dxgi } { provide { ComCall } { provide { Mf } { provide { MfCall } { provide { VddApi } { provide { TrayApi } { provide { TraySym } { provide { Ws2 } { provide { User32 } { auto_run()? } } } } } } } } } } }
+        return provide { std.Unsafe } { provide { K32 } { provide { Dxgi } { provide { ComCall } { provide { Mf } { provide { MfCall } { provide { VddApi } { provide { TrayApi } { provide { TraySym } { provide { Ws2 } { provide { User32 } { auto_run(opts)? } } } } } } } } } } }
     }
     if arg0 == "--dxgi-test" {
         let n = provide { std.Unsafe } { provide { Dxgi } { provide { ComCall } { dxgi_probe() } } }
@@ -56,7 +57,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     if arg0 == "--listen-stream-test" {
         let sarg = std.sys.Env.arg(1u64) ?? "3"
         let secs = std.num.parse_u64(sarg.trim()) ?? 3u64
-        return provide { std.Unsafe } { provide { K32 } { provide { Dxgi } { provide { ComCall } { provide { Mf } { provide { MfCall } { provide { TrayApi } { provide { Ws2 } { provide { User32 } { run_stream_test(secs)? } } } } } } } } }
+        return provide { std.Unsafe } { provide { K32 } { provide { Dxgi } { provide { ComCall } { provide { Mf } { provide { MfCall } { provide { TrayApi } { provide { Ws2 } { provide { User32 } { run_stream_test(secs, opts)? } } } } } } } } }
     }
     if arg0 == "--listen-test" {
         let pings = std.sys.Env.arg(1u64) ?? "2"

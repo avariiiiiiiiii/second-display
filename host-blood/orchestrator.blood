@@ -21,7 +21,11 @@ pub struct Ctl {
     pub enc_hr: i32,
     pub cap_w: u32,
     pub cap_h: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
     pub tray_cmd: u32,
+    pub rebuilds: u64,
+    pub kf_forced: u64,
 }
 
 pub struct PingArgs {
@@ -88,11 +92,13 @@ fn input_loop(move a: InputArgs) needs { Ws2, User32 } {
     let sock = a.sock
     let hdr: [u8; 5] = [0u8; 5]
     let payload: [u8; 4096] = [0u8; 4096]
+    let ks = key_state_new()
     while !stop_requested(a.state) {
         let got: u64 = 0u64
         while got < 5u64 {
             let n = Ws2.recv(sock, mut hdr[got..5u64], (5u64 - got).to_i32(), 0i32)
             if n <= 0i32 {
+                release_all_keys(mut ks)
                 request_stop(a.state)
                 Shared.release_mutex(move a.state)
                 return
@@ -102,6 +108,7 @@ fn input_loop(move a: InputArgs) needs { Ws2, User32 } {
         let ty = hdr[0]
         let len = read_u32_le(hdr[0u64..5u64], 1u64).to_u64()
         if len > 4096u64 {
+            release_all_keys(mut ks)
             request_stop(a.state)
             Shared.release_mutex(move a.state)
             return
@@ -110,6 +117,7 @@ fn input_loop(move a: InputArgs) needs { Ws2, User32 } {
         while have < len {
             let n = Ws2.recv(sock, mut payload[have..len], (len - have).to_i32(), 0i32)
             if n <= 0i32 {
+                release_all_keys(mut ks)
                 request_stop(a.state)
                 Shared.release_mutex(move a.state)
                 return
@@ -119,15 +127,32 @@ fn input_loop(move a: InputArgs) needs { Ws2, User32 } {
         let p = payload[0u64..len]
         if ty == PKT_TOUCH && len >= 10u64 {
             let action = p[0]
-            let x = std.f32.from_bits(read_u32_le(p, 2u64))
-            let y = std.f32.from_bits(read_u32_le(p, 6u64))
-            inject_touch(action, x, y, 0i32, 0i32, 1920i32, 1280i32)
+            let x = read_f32_le(p, 2u64)
+            let y = read_f32_le(p, 6u64)
+            if action == 0u8 { ks.left_down = true }
+            if action == 2u8 { ks.left_down = false }
+            let cw_s = Shared.with_mutex(a.state, { c => c.cap_w })
+            let ch_s = Shared.with_mutex(a.state, { c => c.cap_h })
+            let ox_s = Shared.with_mutex(a.state, { c => c.origin_x })
+            let oy_s = Shared.with_mutex(a.state, { c => c.origin_y })
+            if cw_s > 0u32 && ch_s > 0u32 {
+                inject_touch(action, x, y, ox_s, oy_s, cw_s.to_i32(), ch_s.to_i32())
+            } else {
+                inject_touch(action, x, y, 0i32, 0i32, 1920i32, 1280i32)
+            }
         } else if ty == PKT_KEY && len >= 3u64 {
             let action = p[0]
             let code = read_u16_le(p, 1u64)
-            inject_key(action, code)
+            let meta: u32 = if len >= 7u64 { read_u32_le(p, 3u64) } else { 0u32 }
+            let scan: u16 = if len >= 9u64 { read_u16_le(p, 7u64) } else { 0u16 }
+            inject_key_ex(mut ks, action, code, meta, scan)
+        } else if ty == PKT_SCROLL && len >= 8u64 {
+            let dx = read_f32_le(p, 0u64)
+            let dy = read_f32_le(p, 4u64)
+            inject_scroll(dx, dy)
         }
     }
+    release_all_keys(mut ks)
     Shared.release_mutex(move a.state)
 }
 
@@ -173,9 +198,23 @@ fn scale_bgra(src: [u8], sw: i32, sh: i32, dw: i32, dh: i32) -> Vec<u8> {
     dst
 }
 
+fn open_encoder_retry(enc_w: u32, enc_h: u32, fps: u32, bitrate: u32) -> HevcOpen needs { Mf, MfCall, std.Unsafe, std.sys.Clock } {
+    let last = hevc_open(enc_w, enc_h, fps, bitrate)
+    if last.enc.is_some() { return last }
+    let attempt: u32 = 0u32
+    while attempt < 4u32 {
+        attempt += 1u32
+        sleep_ns(200_000_000i64)
+        let o = hevc_open(enc_w, enc_h, fps, bitrate)
+        if o.enc.is_some() { return o }
+    }
+    last
+}
+
 /// Live capture -> BGRA->NV12 -> HEVC -> VIDEO/CURSOR packets. Runs on the session thread.
 /// max_secs == 0: until stop flag; otherwise bounded by wall clock seconds.
-fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, enc_w: u32, enc_h: u32, fps: u32, bitrate: u32, max_secs: u64, tray_hwnd: u64) needs { Dxgi, ComCall, K32, User32, Mf, MfCall, Ws2, TrayApi, std.Unsafe, std.sys.Clock } {
+/// Recreates the encoder on fault/stall/periodic keyframe fallback; the first frame is an IDR.
+fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, enc_w: u32, enc_h: u32, fps: u32, bitrate: u32, max_secs: u64, tray_hwnd: u64) needs { Dxgi, ComCall, K32, User32, Mf, MfCall, Ws2, TrayApi, std.Unsafe, std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let start_ms = K32.get_tick_count64()
     let target = pick_capture_target()
     let cap_opt = dxgi_open(target)
@@ -186,8 +225,8 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
             return
         },
     }
-    Shared.with_mutex(state, { c => { c.cap_w = cap.width; c.cap_h = cap.height } })
-    let o = hevc_open(enc_w, enc_h, fps, bitrate)
+    Shared.with_mutex(state, { c => { c.cap_w = cap.width; c.cap_h = cap.height; c.origin_x = cap.origin_x; c.origin_y = cap.origin_y } })
+    let o = open_encoder_retry(enc_w, enc_h, fps, bitrate)
     let enc = match o.enc {
         Option.Some(e) => e,
         Option.None => {
@@ -207,8 +246,26 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
     let last_cw: u32 = 0u32
     let last_ch: u32 = 0u32
     let sent_cursor_any = false
-    let frame_ms: u64 = 1000u64 / fps.to_u64()
-    while !stop_requested(state) && !enc2.faulted {
+    let frame_ms: u64 = if fps > 0u32 { 1000u64 / fps.to_u64() } else { 33u64 }
+    let kf_interval_ms: u64 = 2_000u64
+    let kf_timeout_ms: u64 = 1_500u64
+    let stall_ms: u64 = 6_000u64
+    let init_ms = K32.get_tick_count64()
+    let last_kf_ms = init_ms
+    let kf_req_ms = 0u64
+    let kf_pending = false
+    let force_supported = true
+    let last_submit_ms = init_ms
+    let awaiting_output = false
+    let first_force = hevc_force_keyframe(enc2)
+    if first_force {
+        kf_pending = true
+        kf_req_ms = init_ms
+        Shared.with_mutex(state, { c => { c.kf_forced += 1u64 } })
+    } else {
+        force_supported = false
+    }
+    while !stop_requested(state) {
         if max_secs > 0u64 && K32.get_tick_count64() - start_ms >= max_secs * 1000u64 { break }
         let tcmd = tray_poll(tray_hwnd)
         if tcmd == 2u32 || tcmd == 3u32 {
@@ -266,22 +323,74 @@ fn stream_loop(sock: u64, state: Shared<Mutex<Ctl>>, lock: Shared<Mutex<u32>>, e
             cap2.cur_dirty = false
         }
         if have_frame {
-            let pts = std.time.wall_ns() / 1000i64
-            hevc_submit_frame(mut enc2, last_nv12.view_of(), pts)
-            let frames = hevc_pump(mut enc2)
-            for f in frames {
-                let vpkt = build_video(f.pts_micros, f.keyframe, f.data.view_of())
-                if send_locked(sock, lock, vpkt.view_of()) {
-                    let flen = f.len
-                    let fkey = f.keyframe
-                    Shared.with_mutex(state, { c => {
-                        c.frames += 1u64
-                        c.bytes += flen
-                        if fkey { c.keyframes += 1u64 }
-                    } })
+            let now = K32.get_tick_count64()
+            let recreate = false
+            if enc2.faulted { recreate = true }
+            if awaiting_output && now - last_submit_ms >= stall_ms { recreate = true }
+            if kf_pending && now - kf_req_ms >= kf_timeout_ms { recreate = true }
+            if !kf_pending && now - last_kf_ms >= kf_interval_ms {
+                if force_supported {
+                    let okf = hevc_force_keyframe(enc2)
+                    if okf {
+                        kf_pending = true
+                        kf_req_ms = now
+                        Shared.with_mutex(state, { c => { c.kf_forced += 1u64 } })
+                    } else {
+                        force_supported = false
+                        recreate = true
+                    }
                 } else {
-                    request_stop(state)
-                    break
+                    recreate = true
+                }
+            }
+            if recreate {
+                let prev_hr = enc2.fail_hr
+                hevc_close(mut enc2)
+                let ro = open_encoder_retry(enc_w, enc_h, fps, bitrate)
+                match ro.enc {
+                    Option.Some(ne) => {
+                        enc2 = ne
+                        let n2 = K32.get_tick_count64()
+                        last_kf_ms = n2
+                        kf_req_ms = 0u64
+                        kf_pending = false
+                        force_supported = true
+                        awaiting_output = false
+                        last_submit_ms = n2
+                        let rb = Shared.with_mutex(state, { c => { c.rebuilds += 1u64; c.rebuilds } })
+                        log_line("encoder recreated rebuild=${rb} prev_hr=${prev_hr}")
+                    },
+                    Option.None => {
+                        Shared.with_mutex(state, { c => { c.enc_fault = 1u32; c.enc_hr = ro.hr } })
+                        break
+                    },
+                }
+            }
+            if !enc2.faulted {
+                let pts = std.time.wall_ns() / 1000i64
+                hevc_submit_frame(mut enc2, last_nv12.view_of(), pts)
+                last_submit_ms = K32.get_tick_count64()
+                awaiting_output = true
+                let frames = hevc_pump(mut enc2)
+                for f in frames {
+                    awaiting_output = false
+                    if f.keyframe {
+                        last_kf_ms = K32.get_tick_count64()
+                        kf_pending = false
+                    }
+                    let vpkt = build_video(f.pts_micros, f.keyframe, f.data.view_of())
+                    if send_locked(sock, lock, vpkt.view_of()) {
+                        let flen = f.len
+                        let fkey = f.keyframe
+                        Shared.with_mutex(state, { c => {
+                            c.frames += 1u64
+                            c.bytes += flen
+                            if fkey { c.keyframes += 1u64 }
+                        } })
+                    } else {
+                        request_stop(state)
+                        break
+                    }
                 }
             }
         }
@@ -315,6 +424,8 @@ pub struct SessionResult {
     pub cap_err: u32,
     pub enc_hr: i32,
     pub tray_cmd: u32,
+    pub rebuilds: u64,
+    pub kf_forced: u64,
 }
 
 fn pick_capture_dims() -> (u32, u32, bool) needs { Dxgi, ComCall, K32, User32, std.Unsafe } {
@@ -333,22 +444,24 @@ fn pick_capture_dims() -> (u32, u32, bool) needs { Dxgi, ComCall, K32, User32, s
 }
 
 fn empty_session(ok: bool, w: u32, h: u32) -> SessionResult {
-    SessionResult { connected: ok, streamed: false, width: w, height: h, cap_w: 0u32, cap_h: 0u32, frames: 0u64, bytes: 0u64, keyframes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, enc_hr: 0i32, tray_cmd: 0u32 }
+    SessionResult { connected: ok, streamed: false, width: w, height: h, cap_w: 0u32, cap_h: 0u32, frames: 0u64, bytes: 0u64, keyframes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, enc_hr: 0i32, tray_cmd: 0u32, rebuilds: 0u64, kf_forced: 0u64 }
 }
 
-fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64) -> SessionResult needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
-    if !read_handshake(client) {
+fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64, opts: Options) -> SessionResult needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
+    let hello = read_hello(client)
+    if !hello.ok {
         return empty_session(false, 0u32, 0u32)
     }
     let dims = pick_capture_dims()
     let enc_w = dims.0
     let enc_h = dims.1
     let can_stream = dims.2
-    let ready = build_ready(enc_w, enc_h, 30u32, 2u8)
+    let fps = pick_fps(opts, hello.refresh)
+    let ready = build_ready(enc_w, enc_h, fps, 2u8)
     let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return empty_session(false, enc_w, enc_h) }
-    log_line("Client connected, READY ${enc_w}x${enc_h} stream=${can_stream}")
+    log_line("Client connected, READY ${enc_w}x${enc_h}@${fps} client=${hello.width}x${hello.height}@${hello.refresh} stream=${can_stream}")
     let raw = std.os.with_win32_socket<u64>(client.borrow(), { h: u64 => h }) ?? 0u64
-    let state = Shared.new_mutex(Ctl { stop: 0u32, frames: 0u64, bytes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, keyframes: 0u64, enc_hr: 0i32, cap_w: 0u32, cap_h: 0u32, tray_cmd: 0u32 })
+    let state = Shared.new_mutex(Ctl { stop: 0u32, frames: 0u64, bytes: 0u64, cursors: 0u64, pings: 0u64, enc_fault: 0u32, cap_err: 0u32, keyframes: 0u64, enc_hr: 0i32, cap_w: 0u32, cap_h: 0u32, origin_x: 0i32, origin_y: 0i32, tray_cmd: 0u32, rebuilds: 0u64, kf_forced: 0u64 })
     let ping_state = Shared.share(state)
     let ping_lock = Shared.new_mutex(0u32)
     let stream_lock = Shared.share(ping_lock)
@@ -382,7 +495,7 @@ fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64) -> SessionResul
         },
     }
     if can_stream {
-        stream_loop(raw, state, stream_lock, enc_w, enc_h, 30u32, 12_000_000u32, run_secs, tray_hwnd)
+        stream_loop(raw, state, stream_lock, enc_w, enc_h, fps, opts.bitrate_mbps * 1_000_000u32, run_secs, tray_hwnd)
     } else if run_secs == 0u64 {
         while !stop_requested(state) {
             let tcmd = tray_poll(tray_hwnd)
@@ -419,32 +532,34 @@ fn session_run(client: std.os.Fd, run_secs: u64, tray_hwnd: u64) -> SessionResul
         cap_err: c.cap_err,
         enc_hr: c.enc_hr,
         tray_cmd: c.tray_cmd,
+        rebuilds: c.rebuilds,
+        kf_forced: c.kf_forced,
     } })
     Shared.release_mutex(move stream_lock)
     Shared.release_mutex(move state)
-    log_line("Client disconnected frames=${res.frames} bytes=${res.bytes} keyframes=${res.keyframes} cursors=${res.cursors} pings=${res.pings} enc_fault=${res.enc_fault} cap_err=${res.cap_err} enc_hr=${res.enc_hr}")
+    log_line("Client disconnected frames=${res.frames} bytes=${res.bytes} keyframes=${res.keyframes} rebuilds=${res.rebuilds} kf_forced=${res.kf_forced} cursors=${res.cursors} pings=${res.pings} enc_fault=${res.enc_fault} cap_err=${res.cap_err} enc_hr=${res.enc_hr}")
     res
 }
 
-fn serve_client(client: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
-    let r = session_run(client, 0u64, 0u64)
+fn serve_client(client: std.os.Fd, opts: Options) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } {
+    let r = session_run(client, 0u64, 0u64, opts)
     r.connected
 }
 
 /// --listen-stream-test SECS: accept one local client, stream live desktop video+cursor, report stats.
-pub fn run_stream_test(secs: u64) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } fails { std.sys.IoError } {
+pub fn run_stream_test(secs: u64, opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, TrayApi, std.Unsafe } fails { std.sys.IoError } {
     let listener = serve_listener(0u16)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
     std.sys.Stdio.write_out("LISTEN ${port}\n")?
     let client = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move client)
-    let r = session_run(client, secs, 0u64)
-    std.sys.Stdio.write_out("STREAM-TEST connected=${r.connected} streamed=${r.streamed} enc=${r.width}x${r.height} cap=${r.cap_w}x${r.cap_h} frames=${r.frames} bytes=${r.bytes} keyframes=${r.keyframes} cursors=${r.cursors} pings=${r.pings} enc_fault=${r.enc_fault} cap_err=${r.cap_err} enc_hr=${r.enc_hr}\n")?
+    let r = session_run(client, secs, 0u64, opts)
+    std.sys.Stdio.write_out("STREAM-TEST connected=${r.connected} streamed=${r.streamed} enc=${r.width}x${r.height} cap=${r.cap_w}x${r.cap_h} frames=${r.frames} bytes=${r.bytes} keyframes=${r.keyframes} rebuilds=${r.rebuilds} kf_forced=${r.kf_forced} cursors=${r.cursors} pings=${r.pings} enc_fault=${r.enc_fault} cap_err=${r.cap_err} enc_hr=${r.enc_hr}\n")?
     if r.connected && r.cap_err == 0u32 && r.enc_fault == 0u32 && r.frames > 0u64 { 0u8 } else { 1u8 }
 }
 
-pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, VddApi, TrayApi, TraySym, std.Unsafe } fails { std.sys.IoError } {
+pub fn auto_run(opts: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Threads, User32, Ws2, K32, Dxgi, ComCall, Mf, MfCall, VddApi, TrayApi, TraySym, std.Unsafe } fails { std.sys.IoError } {
     let listener = serve_listener(0u16)?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
@@ -508,7 +623,7 @@ pub fn auto_run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sy
                 continue
             },
         }
-        let _ = serve_client(client)
+        let _ = serve_client(client, opts)
         std.sys.Net.close_quiet(move client)
         vdd_disable()
         candidate = ""

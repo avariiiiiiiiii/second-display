@@ -1,0 +1,137 @@
+namespace blood_host
+
+@derive(Copy)
+pub struct Options {
+    pub adaptive: bool,
+    pub max_fps: u32,
+    pub target_fps: u32,
+    pub bitrate_mbps: u32,
+}
+
+pub fn default_options() -> Options {
+    Options { adaptive: true, max_fps: 30u32, target_fps: 30u32, bitrate_mbps: 12u32 }
+}
+
+fn parse_u32_arg(s: str) -> u32 {
+    let v = std.num.parse_u64(s.trim()) ?? 0u64
+    if v > 0u64 && v <= 4294967295u64 { v.to_u32() } else { 0u32 }
+}
+
+fn find_arg(args: Vec<str>, key: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == key && i + 1u64 < args.len() {
+            return Option.Some(args[i + 1u64].clone())
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+/// Parse argv-style tokens: --fps N|auto, --max-fps N, --bitrate N (Mbps, clamp 12..20).
+pub fn parse_options_list(args: Vec<str>) -> Options {
+    let o = default_options()
+    let fps_opt = find_arg(args, "--fps")
+    match fps_opt {
+        .Some(s) => {
+            let v = s.trim()
+            if v == "auto" || v.is_empty() {
+                o.adaptive = true
+            } else {
+                o.adaptive = false
+                let n = parse_u32_arg(v)
+                o.target_fps = if n > 0u32 { n } else { 30u32 }
+            }
+        },
+        .None => { o.adaptive = true },
+    }
+    match find_arg(args, "--max-fps") {
+        .Some(s) => {
+            let n = parse_u32_arg(s)
+            o.max_fps = if n > 0u32 { n } else { 30u32 }
+        },
+        .None => { o.max_fps = 30u32 },
+    }
+    if o.adaptive { o.target_fps = 30u32 }
+    match find_arg(args, "--bitrate") {
+        .Some(s) => {
+            let n = parse_u32_arg(s)
+            o.bitrate_mbps = if n == 0u32 { 12u32 } else if n < 12u32 { 12u32 } else if n > 20u32 { 20u32 } else { n }
+        },
+        .None => { o.bitrate_mbps = 12u32 },
+    }
+    o
+}
+
+pub fn parse_options() -> Options needs { std.sys.Env } {
+    let args: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while true {
+        match std.sys.Env.arg(i) {
+            .Some(s) => { args.push(s); i += 1u64 },
+            .None => break,
+        }
+    }
+    parse_options_list(args)
+}
+
+/// Fixed target fps, or client's HELLO refresh clamped to [min(15,max), max] in adaptive mode.
+pub fn pick_fps(opts: Options, client_refresh: u32) -> u32 {
+    if !opts.adaptive { return opts.target_fps }
+    let max = if opts.max_fps > 0u32 { opts.max_fps } else { 30u32 }
+    let lo: u32 = if max < 15u32 { max } else { 15u32 }
+    let pref: u32 = if client_refresh > 0u32 { client_refresh } else { max }
+    if pref < lo { lo } else if pref > max { max } else { pref }
+}
+
+test "options defaults are safe 30fps adaptive 12mbps" {
+    let args: Vec<str> = Vec.new()
+    let o = parse_options_list(args)
+    assert o.adaptive
+    assert o.max_fps == 30u32
+    assert o.target_fps == 30u32
+    assert o.bitrate_mbps == 12u32
+}
+
+test "options --fps fixed and --bitrate clamp" {
+    let a: Vec<str> = Vec.new()
+    a.push("--fps"); a.push("60"); a.push("--bitrate"); a.push("15")
+    let o = parse_options_list(a)
+    assert !o.adaptive
+    assert o.target_fps == 60u32
+    assert o.bitrate_mbps == 15u32
+    let b: Vec<str> = Vec.new()
+    b.push("--bitrate"); b.push("99")
+    let o2 = parse_options_list(b)
+    assert o2.bitrate_mbps == 20u32
+    let c: Vec<str> = Vec.new()
+    c.push("--bitrate"); c.push("3")
+    let o3 = parse_options_list(c)
+    assert o3.bitrate_mbps == 12u32
+    let d: Vec<str> = Vec.new()
+    d.push("--max-fps"); d.push("0")
+    let o4 = parse_options_list(d)
+    assert o4.max_fps == 30u32
+}
+
+test "options --fps auto and adaptive pick_fps" {
+    let a: Vec<str> = Vec.new()
+    a.push("--fps"); a.push("auto"); a.push("--max-fps"); a.push("60")
+    let o = parse_options_list(a)
+    assert o.adaptive
+    assert o.max_fps == 60u32
+    assert pick_fps(o, 60u32) == 60u32
+    assert pick_fps(o, 24u32) == 24u32
+    assert pick_fps(o, 120u32) == 60u32
+    assert pick_fps(o, 10u32) == 15u32
+    let b = default_options()
+    assert pick_fps(b, 60u32) == 30u32
+    assert pick_fps(b, 0u32) == 30u32
+    let fixed = parse_options_list(a)
+    let c: Vec<str> = Vec.new()
+    c.push("--fps"); c.push("50")
+    let f = parse_options_list(c)
+    assert !f.adaptive
+    assert pick_fps(f, 24u32) == 50u32
+    let _ = fixed
+}

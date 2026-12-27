@@ -47,10 +47,10 @@ function Read-Packet($stream) {
     return @{ Type = $ty; Payload = $pay }
 }
 
-function Invoke-ListenClient([int]$secs, [bool]$streamMode) {
+function Invoke-ListenClient([int]$secs, [bool]$streamMode, [string[]]$ExtraArgs = @(), [int]$MinKeyframes = 1, [int]$ExpectRefresh = 0) {
     $outFile = Join-Path $env:TEMP ("sd_smoke_" + [guid]::NewGuid().ToString("N") + ".txt")
     $arg = if ($streamMode) { "--listen-stream-test" } else { "--listen-test" }
-    $extra = if ($streamMode) { @("$secs") } else { @("2") }
+    $extra = if ($streamMode) { @("$secs") + $ExtraArgs } else { @("2") }
     $p = Start-Process -FilePath $exe -ArgumentList (@($arg) + $extra) -PassThru -RedirectStandardOutput $outFile -NoNewWindow
     $port = 0
     $deadline = (Get-Date).AddSeconds(10)
@@ -107,8 +107,11 @@ function Invoke-ListenClient([int]$secs, [bool]$streamMode) {
         if ($videoPayload -le ($videoPackets * 9)) { throw "video payload empty" }
         if ($hostOut -notmatch "streamed=true") { throw "host did not report streamed=true" }
         if ($hostOut -notmatch "enc_fault=0 cap_err=0") { throw "host reported encoder/capture fault" }
+        if ($hostOut -notmatch "rebuilds=\d+ kf_forced=\d+") { throw "host did not report keyframe recovery stats" }
+        if ($ExpectRefresh -gt 0 -and $ready[2] -ne $ExpectRefresh) { throw "READY refresh $($ready[2]) != $ExpectRefresh" }
+        if ($keys -lt $MinKeyframes) { throw "expected >= $MinKeyframes keyframes, got $keys" }
         if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) { throw "host exit $($p.ExitCode)" }
-        Write-Host "PASS listen-stream-test: READY=$($ready[0])x$($ready[1]) video=$videoPackets payloadBytes=$videoPayload keyframes=$keys cursors=$cursors cursorBgraBytes=$cursorBgra pings=$pings"
+        Write-Host "PASS listen-stream-test: READY=$($ready[0])x$($ready[1])@$($ready[2]) video=$videoPackets payloadBytes=$videoPayload keyframes=$keys cursors=$cursors cursorBgraBytes=$cursorBgra pings=$pings"
     }
 }
 
@@ -117,6 +120,11 @@ try {
     Step "blood check" { & blood check 2>&1 | Write-Host; if ($LASTEXITCODE -ne 0) { throw "blood check failed" } }
     Step "blood test" { & blood test 2>&1 | Write-Host; if ($LASTEXITCODE -ne 0) { throw "blood test failed" } }
     Step "blood build" { & blood build blood_host.main -o host-blood.exe 2>&1 | Write-Host; if ($LASTEXITCODE -ne 0) { throw "blood build failed" } }
+    Step "--version" {
+        $v = & $exe --version
+        Write-Host $v
+        if ($LASTEXITCODE -ne 0 -or ($v -join " ") -notmatch "host-blood 1\.2\.0") { throw "unexpected version: $v" }
+    }
     Step "--probe" { & $exe --probe | Write-Host; if ($LASTEXITCODE -ne 0) { throw "probe failed" } }
     Step "--dxgi-test" { & $exe --dxgi-test | Write-Host; if ($LASTEXITCODE -ne 0) { throw "dxgi-test failed" } }
     Step "--dxgi-capture-test" { & $exe --dxgi-capture-test | Write-Host; if ($LASTEXITCODE -ne 0) { throw "dxgi-capture-test failed" } }
@@ -127,7 +135,8 @@ try {
     }
     Step "--tray-test" { & $exe --tray-test 1 | Write-Host; if ($LASTEXITCODE -ne 0) { throw "tray-test failed" } }
     Step "--listen-test client" { Invoke-ListenClient 2 $false }
-    Step "--listen-stream-test client" { Invoke-ListenClient 3 $true }
+    Step "--listen-stream-test client" { Invoke-ListenClient 5 $true @() 2 30 }
+    Step "--listen-stream-test --fps 15 --bitrate 16" { Invoke-ListenClient 2 $true @("--fps","15","--bitrate","16") 1 15 }
 } finally { Pop-Location }
 
 if ($failures -gt 0) { Write-Host "SMOKE FAILED ($failures)"; exit 1 }

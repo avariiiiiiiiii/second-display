@@ -5,13 +5,92 @@ pub const INPUT_KEYBOARD: u32 = 1
 pub const MOUSEEVENTF_MOVE: u32 = 0x0001
 pub const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002
 pub const MOUSEEVENTF_LEFTUP: u32 = 0x0004
+pub const MOUSEEVENTF_WHEEL: u32 = 0x0800
+pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000
+pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001
 pub const KEYEVENTF_KEYUP: u32 = 0x0002
+pub const KEYEVENTF_SCANCODE: u32 = 0x0008
 pub const SM_XVIRTUALSCREEN: i32 = 76
 pub const SM_YVIRTUALSCREEN: i32 = 77
 pub const SM_CXVIRTUALSCREEN: i32 = 78
 pub const SM_CYVIRTUALSCREEN: i32 = 79
+
+pub const META_SHIFT_ON: u32 = 0x00000001
+pub const META_ALT_ON: u32 = 0x00000002
+pub const META_CTRL_ON: u32 = 0x00001000
+pub const META_META_ON: u32 = 0x00010000
+
+pub const VK_BACK: u16 = 0x08
+pub const VK_TAB: u16 = 0x09
+pub const VK_RETURN: u16 = 0x0D
+pub const VK_CAPITAL: u16 = 0x14
+pub const VK_ESCAPE: u16 = 0x1B
+pub const VK_SPACE: u16 = 0x20
+pub const VK_PRIOR: u16 = 0x21
+pub const VK_NEXT: u16 = 0x22
+pub const VK_END: u16 = 0x23
+pub const VK_HOME: u16 = 0x24
+pub const VK_LEFT: u16 = 0x25
+pub const VK_UP: u16 = 0x26
+pub const VK_RIGHT: u16 = 0x27
+pub const VK_DOWN: u16 = 0x28
+pub const VK_INSERT: u16 = 0x2D
+pub const VK_DELETE: u16 = 0x2E
+pub const VK_LWIN: u16 = 0x5B
+pub const VK_RWIN: u16 = 0x5C
+pub const VK_NUMPAD0: u16 = 0x60
+pub const VK_MULTIPLY: u16 = 0x6A
+pub const VK_ADD: u16 = 0x6B
+pub const VK_SUBTRACT: u16 = 0x6D
+pub const VK_DECIMAL: u16 = 0x6E
+pub const VK_DIVIDE: u16 = 0x6F
+pub const VK_F1: u16 = 0x70
+pub const VK_LSHIFT: u16 = 0xA0
+pub const VK_RSHIFT: u16 = 0xA1
+pub const VK_LCONTROL: u16 = 0xA2
+pub const VK_RCONTROL: u16 = 0xA3
+pub const VK_LMENU: u16 = 0xA4
+pub const VK_RMENU: u16 = 0xA5
+pub const VK_OEM_1: u16 = 0xBA
+pub const VK_OEM_PLUS: u16 = 0xBB
+pub const VK_OEM_COMMA: u16 = 0xBC
+pub const VK_OEM_MINUS: u16 = 0xBD
+pub const VK_OEM_PERIOD: u16 = 0xBE
+pub const VK_OEM_2: u16 = 0xBF
+pub const VK_OEM_3: u16 = 0xC0
+pub const VK_OEM_4: u16 = 0xDB
+pub const VK_OEM_5: u16 = 0xDC
+pub const VK_OEM_6: u16 = 0xDD
+pub const VK_OEM_7: u16 = 0xDE
+
+@derive(Copy)
+pub struct KeyMap {
+    pub vk: u16,
+    pub scan: u16,
+    pub extended: bool,
+}
+
+pub struct KeyState {
+    pub present: [bool; 256],
+    pub vk: [u16; 256],
+    pub scan: [u16; 256],
+    pub ext: [bool; 256],
+    pub synth: [u8; 256],
+    pub left_down: bool,
+}
+
+pub fn key_state_new() -> KeyState {
+    KeyState {
+        present: [false; 256],
+        vk: [0u16; 256],
+        scan: [0u16; 256],
+        ext: [false; 256],
+        synth: [0u8; 256],
+        left_down: false,
+    }
+}
 
 pub fn mouse_input(flags: u32, norm_x: u32, norm_y: u32) -> Vec<u8> {
     let b: Vec<u8> = Vec.new()
@@ -27,12 +106,39 @@ pub fn mouse_input(flags: u32, norm_x: u32, norm_y: u32) -> Vec<u8> {
     b
 }
 
-pub fn key_input(vk: u16, up: bool) -> Vec<u8> {
+pub fn wheel_input(flags: u32, delta: i32, horizontal: bool) -> Vec<u8> {
     let b: Vec<u8> = Vec.new()
+    b.push_u32_le(INPUT_MOUSE)
+    b.push_u32_le(0u32)
+    if horizontal {
+        b.push_u32_le(delta.to_u32())
+        b.push_u32_le(0u32)
+    } else {
+        b.push_u32_le(0u32)
+        b.push_u32_le(delta.to_u32())
+    }
+    b.push_u32_le(0u32)
+    b.push_u32_le(flags)
+    b.push_u32_le(0u32)
+    b.push_u32_le(0u32)
+    b.push_u64_le(0u64)
+    b
+}
+
+pub fn key_input(vk: u16, up: bool) -> Vec<u8> {
+    key_input_scan(vk, 0u16, false, up)
+}
+
+pub fn key_input_scan(vk: u16, scan: u16, extended: bool, up: bool) -> Vec<u8> {
+    let b: Vec<u8> = Vec.new()
+    let flags: u32 = KEYEVENTF_SCANCODE
+    if extended { flags = flags | KEYEVENTF_EXTENDEDKEY }
+    if up { flags = flags | KEYEVENTF_KEYUP }
+    let vk_scan: u32 = vk.to_u32() | (scan.to_u32() << 16u32)
     b.push_u32_le(INPUT_KEYBOARD)
     b.push_u32_le(0u32)
-    b.push_u32_le(vk.to_u32())
-    b.push_u32_le(if up { KEYEVENTF_KEYUP } else { 0u32 })
+    b.push_u32_le(vk_scan)
+    b.push_u32_le(flags)
     b.push_u32_le(0u32)
     b.push_u32_le(0u32)
     b.push_u64_le(0u64)
@@ -40,25 +146,222 @@ pub fn key_input(vk: u16, up: bool) -> Vec<u8> {
     b
 }
 
-pub fn android_key_to_vk(code: u16) -> Option<u16> {
-    if code == 29u16 { return Option.Some(0x41u16) }
-    if code >= 29u16 && code <= 54u16 { return Option.Some(0x41u16 + (code - 29u16)) }
-    if code >= 7u16 && code <= 16u16 { return Option.Some(0x30u16 + (code - 7u16)) }
-    if code == 66u16 { return Option.Some(0x0Du16) }
-    if code == 67u16 { return Option.Some(0x08u16) }
-    if code == 4u16 { return Option.Some(0x1Bu16) }
-    if code == 62u16 { return Option.Some(0x20u16) }
-    if code == 61u16 { return Option.Some(0x09u16) }
-    if code == 19u16 { return Option.Some(0x26u16) }
-    if code == 20u16 { return Option.Some(0x28u16) }
-    if code == 21u16 { return Option.Some(0x25u16) }
-    if code == 22u16 { return Option.Some(0x27u16) }
+fn km(vk: u16, scan: u16, extended: bool) -> Option<KeyMap> {
+    Option.Some(KeyMap { vk: vk, scan: scan, extended: extended })
+}
+
+/// Android keycode -> (VK, PS/2 set-1 scancode, isExtended), ported from host-rs/src/input.rs.
+pub fn android_key_map(code: u16) -> Option<KeyMap> {
+    // A-Z (Android 29..54), set-1 scancodes in alphabetical order.
+    if code >= 29u16 && code <= 54u16 {
+        let scans: [u16; 26] = [0x1Eu16, 0x30u16, 0x2Eu16, 0x20u16, 0x12u16, 0x21u16, 0x22u16, 0x23u16, 0x17u16, 0x24u16, 0x25u16, 0x26u16, 0x32u16, 0x31u16, 0x18u16, 0x19u16, 0x10u16, 0x13u16, 0x1Fu16, 0x14u16, 0x16u16, 0x2Fu16, 0x11u16, 0x2Du16, 0x15u16, 0x2Cu16]
+        let idx: u64 = (code - 29u16).to_u64()
+        return km(0x41u16 + (code - 29u16), scans[idx], false)
+    }
+    // 0-9 (Android 7..16): 1 = 0x02 .. 9 = 0x0A, 0 = 0x0B.
+    if code >= 7u16 && code <= 16u16 {
+        let d: u16 = code - 7u16
+        let scan: u16 = if d == 0u16 { 0x0Bu16 } else { 1u16 + d }
+        return km(0x30u16 + d, scan, false)
+    }
+    // F1-F12 (Android 131..142).
+    if code >= 131u16 && code <= 142u16 {
+        let f_scans: [u16; 12] = [0x3Bu16, 0x3Cu16, 0x3Du16, 0x3Eu16, 0x3Fu16, 0x40u16, 0x41u16, 0x42u16, 0x43u16, 0x44u16, 0x57u16, 0x58u16]
+        let i: u16 = code - 131u16
+        return km(VK_F1 + i, f_scans[i.to_u64()], false)
+    }
+    // Numpad 0-9 (Android 144..153).
+    if code >= 144u16 && code <= 153u16 {
+        let num_scans: [u16; 10] = [0x52u16, 0x4Fu16, 0x50u16, 0x51u16, 0x4Bu16, 0x4Cu16, 0x4Du16, 0x47u16, 0x48u16, 0x49u16]
+        let i: u16 = code - 144u16
+        return km(VK_NUMPAD0 + i, num_scans[i.to_u64()], false)
+    }
+    if code == 19u16 { return km(VK_UP, 0x48u16, true) }
+    if code == 20u16 { return km(VK_DOWN, 0x50u16, true) }
+    if code == 21u16 { return km(VK_LEFT, 0x4Bu16, true) }
+    if code == 22u16 { return km(VK_RIGHT, 0x4Du16, true) }
+    if code == 55u16 { return km(VK_OEM_COMMA, 0x33u16, false) }
+    if code == 56u16 { return km(VK_OEM_PERIOD, 0x34u16, false) }
+    if code == 57u16 { return km(VK_LMENU, 0x38u16, false) }
+    if code == 58u16 { return km(VK_RMENU, 0x38u16, true) }
+    if code == 59u16 { return km(VK_LSHIFT, 0x2Au16, false) }
+    if code == 60u16 { return km(VK_RSHIFT, 0x36u16, false) }
+    if code == 61u16 { return km(VK_TAB, 0x0Fu16, false) }
+    if code == 62u16 { return km(VK_SPACE, 0x39u16, false) }
+    if code == 66u16 { return km(VK_RETURN, 0x1Cu16, false) }
+    if code == 67u16 { return km(VK_BACK, 0x0Eu16, false) }
+    if code == 68u16 { return km(VK_OEM_3, 0x29u16, false) }
+    if code == 69u16 { return km(VK_OEM_MINUS, 0x0Cu16, false) }
+    if code == 70u16 { return km(VK_OEM_PLUS, 0x0Du16, false) }
+    if code == 71u16 { return km(VK_OEM_4, 0x1Au16, false) }
+    if code == 72u16 { return km(VK_OEM_6, 0x1Bu16, false) }
+    if code == 73u16 { return km(VK_OEM_5, 0x2Bu16, false) }
+    if code == 74u16 { return km(VK_OEM_1, 0x27u16, false) }
+    if code == 75u16 { return km(VK_OEM_7, 0x28u16, false) }
+    if code == 76u16 { return km(VK_OEM_2, 0x35u16, false) }
+    if code == 92u16 { return km(VK_PRIOR, 0x49u16, true) }
+    if code == 93u16 { return km(VK_NEXT, 0x51u16, true) }
+    if code == 4u16 { return km(VK_ESCAPE, 0x01u16, false) }
+    if code == 111u16 { return km(VK_ESCAPE, 0x01u16, false) }
+    if code == 112u16 { return km(VK_DELETE, 0x53u16, true) }
+    if code == 113u16 { return km(VK_LCONTROL, 0x1Du16, false) }
+    if code == 114u16 { return km(VK_RCONTROL, 0x1Du16, true) }
+    if code == 115u16 { return km(VK_CAPITAL, 0x3Au16, false) }
+    if code == 117u16 { return km(VK_LWIN, 0x5Bu16, true) }
+    if code == 118u16 { return km(VK_RWIN, 0x5Cu16, true) }
+    if code == 122u16 { return km(VK_HOME, 0x47u16, true) }
+    if code == 123u16 { return km(VK_END, 0x4Fu16, true) }
+    if code == 124u16 { return km(VK_INSERT, 0x52u16, true) }
+    if code == 154u16 { return km(VK_DIVIDE, 0x35u16, true) }
+    if code == 155u16 { return km(VK_MULTIPLY, 0x37u16, false) }
+    if code == 156u16 { return km(VK_SUBTRACT, 0x4Au16, false) }
+    if code == 157u16 { return km(VK_ADD, 0x4Eu16, false) }
+    if code == 158u16 { return km(VK_DECIMAL, 0x53u16, false) }
+    if code == 160u16 { return km(VK_RETURN, 0x1Cu16, true) }
+    if code == 161u16 { return km(VK_OEM_PLUS, 0x59u16, false) }
     Option.None
+}
+
+pub fn android_key_to_vk(code: u16) -> Option<u16> {
+    match android_key_map(code) {
+        .Some(m) => Option.Some(m.vk),
+        .None => Option.None,
+    }
+}
+
+fn evdev_extended(scan_code: u16) -> Option<KeyMap> {
+    if scan_code == 96u16 { return km(0u16, 0x1Cu16, true) }
+    if scan_code == 97u16 { return km(0u16, 0x1Du16, true) }
+    if scan_code == 98u16 { return km(0u16, 0x35u16, true) }
+    if scan_code == 100u16 { return km(0u16, 0x38u16, true) }
+    if scan_code == 102u16 { return km(0u16, 0x47u16, true) }
+    if scan_code == 103u16 { return km(0u16, 0x48u16, true) }
+    if scan_code == 104u16 { return km(0u16, 0x49u16, true) }
+    if scan_code == 105u16 { return km(0u16, 0x4Bu16, true) }
+    if scan_code == 106u16 { return km(0u16, 0x4Du16, true) }
+    if scan_code == 107u16 { return km(0u16, 0x4Fu16, true) }
+    if scan_code == 108u16 { return km(0u16, 0x50u16, true) }
+    if scan_code == 109u16 { return km(0u16, 0x51u16, true) }
+    if scan_code == 110u16 { return km(0u16, 0x52u16, true) }
+    if scan_code == 111u16 { return km(0u16, 0x53u16, true) }
+    if scan_code == 125u16 { return km(0u16, 0x5Bu16, true) }
+    if scan_code == 126u16 { return km(0u16, 0x5Cu16, true) }
+    Option.None
+}
+
+fn resolve_key(key_code: u16, scan_code: u16) -> Option<KeyMap> {
+    let mapped = android_key_map(key_code)
+    if mapped is .Some(m) { return Option.Some(m) }
+    if scan_code == 0u16 { return Option.None }
+    if scan_code <= 0x58u16 { return km(0u16, scan_code, false) }
+    evdev_extended(scan_code)
 }
 
 pub fn send_input(service: u32, bytes: Vec<u8>) -> u32 needs { User32 } {
     if bytes.len() != 40u64 { return 0u32 }
     User32.send_input(1u32, bytes.view_of(), 40i32)
+}
+
+fn send_key_map(m: KeyMap, up: bool) needs { User32 } {
+    let b = key_input_scan(m.vk, m.scan, m.extended, up)
+    let _ = send_input(INPUT_KEYBOARD, b)
+}
+
+fn is_modifier_vk(vk: u16) -> bool {
+    vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LMENU || vk == VK_RMENU || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LWIN || vk == VK_RWIN
+}
+
+fn any_down_vk(ks: KeyState, vk: u16) -> bool {
+    let i: u64 = 0u64
+    while i < 256u64 {
+        if ks.present[i] && ks.vk[i] == vk { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Bit 0 = shift, 1 = alt, 2 = ctrl, 3 = meta. Pure helper for tests.
+pub fn missing_mods_mask(meta_state: u32, shift_down: bool, alt_down: bool, ctrl_down: bool, meta_down: bool) -> u8 {
+    let mask: u8 = 0u8
+    if (meta_state & META_SHIFT_ON) != 0u32 && !shift_down { mask = mask | 1u8 }
+    if (meta_state & META_ALT_ON) != 0u32 && !alt_down { mask = mask | 2u8 }
+    if (meta_state & META_CTRL_ON) != 0u32 && !ctrl_down { mask = mask | 4u8 }
+    if (meta_state & META_META_ON) != 0u32 && !meta_down { mask = mask | 8u8 }
+    mask
+}
+
+fn send_mod_bit(bit: u8, up: bool) needs { User32 } {
+    if bit == 1u8 { send_key_map(KeyMap { vk: VK_LSHIFT, scan: 0x2Au16, extended: false }, up) }
+    else if bit == 2u8 { send_key_map(KeyMap { vk: VK_LMENU, scan: 0x38u16, extended: false }, up) }
+    else if bit == 4u8 { send_key_map(KeyMap { vk: VK_LCONTROL, scan: 0x1Du16, extended: false }, up) }
+    else if bit == 8u8 { send_key_map(KeyMap { vk: VK_LWIN, scan: 0x5Bu16, extended: true }, up) }
+}
+
+/// A single key press/release with metaState synthesis and stuck-key tracking.
+pub fn inject_key_ex(mut ks: KeyState, action: u8, key_code: u16, meta_state: u32, scan_code: u16) needs { User32 } {
+    if key_code >= 256u16 { return }
+    let idx: u64 = key_code.to_u64()
+    if action == 1u8 {
+        if !ks.present[idx] { return }
+        let m = KeyMap { vk: ks.vk[idx], scan: ks.scan[idx], extended: ks.ext[idx] }
+        let mask = ks.synth[idx]
+        ks.present[idx] = false
+        ks.synth[idx] = 0u8
+        send_key_map(m, true)
+        if (mask & 8u8) != 0u8 { send_mod_bit(8u8, true) }
+        if (mask & 4u8) != 0u8 { send_mod_bit(4u8, true) }
+        if (mask & 2u8) != 0u8 { send_mod_bit(2u8, true) }
+        if (mask & 1u8) != 0u8 { send_mod_bit(1u8, true) }
+        return
+    }
+    let mapped = resolve_key(key_code, scan_code)
+    let m = match mapped {
+        Option.Some(x) => x,
+        Option.None => return,
+    }
+    let already = ks.present[idx]
+    let mask: u8 = 0u8
+    if !already && !is_modifier_vk(m.vk) {
+        let sd = any_down_vk(ks, VK_LSHIFT) || any_down_vk(ks, VK_RSHIFT)
+        let ad = any_down_vk(ks, VK_LMENU) || any_down_vk(ks, VK_RMENU)
+        let cd = any_down_vk(ks, VK_LCONTROL) || any_down_vk(ks, VK_RCONTROL)
+        let md = any_down_vk(ks, VK_LWIN) || any_down_vk(ks, VK_RWIN)
+        mask = missing_mods_mask(meta_state, sd, ad, cd, md)
+        if (mask & 1u8) != 0u8 { send_mod_bit(1u8, false) }
+        if (mask & 2u8) != 0u8 { send_mod_bit(2u8, false) }
+        if (mask & 4u8) != 0u8 { send_mod_bit(4u8, false) }
+        if (mask & 8u8) != 0u8 { send_mod_bit(8u8, false) }
+    }
+    ks.present[idx] = true
+    ks.vk[idx] = m.vk
+    ks.scan[idx] = m.scan
+    ks.ext[idx] = m.extended
+    ks.synth[idx] = mask
+    send_key_map(m, false)
+}
+
+/// Release every key we pressed (and synthetic modifiers, plus the left mouse button) on disconnect.
+pub fn release_all_keys(mut ks: KeyState) needs { User32 } {
+    let i: u64 = 0u64
+    while i < 256u64 {
+        if ks.present[i] {
+            let m = KeyMap { vk: ks.vk[i], scan: ks.scan[i], extended: ks.ext[i] }
+            let mask = ks.synth[i]
+            send_key_map(m, true)
+            if (mask & 8u8) != 0u8 { send_mod_bit(8u8, true) }
+            if (mask & 4u8) != 0u8 { send_mod_bit(4u8, true) }
+            if (mask & 2u8) != 0u8 { send_mod_bit(2u8, true) }
+            if (mask & 1u8) != 0u8 { send_mod_bit(1u8, true) }
+        }
+        ks.present[i] = false
+        ks.synth[i] = 0u8
+        i += 1u64
+    }
+    if ks.left_down {
+        ks.left_down = false
+        let b = mouse_input(MOUSEEVENTF_LEFTUP, 0u32, 0u32)
+        let _ = send_input(INPUT_MOUSE, b)
+    }
 }
 
 pub fn inject_touch(action: u8, x: f32, y: f32, origin_x: i32, origin_y: i32, cap_w: i32, cap_h: i32) needs { User32 } {
@@ -68,24 +371,37 @@ pub fn inject_touch(action: u8, x: f32, y: f32, origin_x: i32, origin_y: i32, ca
     let vw = User32.get_system_metrics(SM_CXVIRTUALSCREEN)
     let vh = User32.get_system_metrics(SM_CYVIRTUALSCREEN)
     if vw <= 1i32 || vh <= 1i32 { return }
-    let px: i32 = origin_x + (x * cap_w.to_f32()).to_i32()
-    let py: i32 = origin_y + (y * cap_h.to_f32()).to_i32()
+    let cx: f32 = if x < 0.0f32 { 0.0f32 } else if x > 1.0f32 { 1.0f32 } else { x }
+    let cy: f32 = if y < 0.0f32 { 0.0f32 } else if y > 1.0f32 { 1.0f32 } else { y }
+    let px: i32 = origin_x + (cx * cap_w.to_f32()).to_i32()
+    let py: i32 = origin_y + (cy * cap_h.to_f32()).to_i32()
     let nx_i: i64 = ((px - vx).to_i64() * 65535i64) / (vw - 1i32).to_i64()
     let ny_i: i64 = ((py - vy).to_i64() * 65535i64) / (vh - 1i32).to_i64()
     let nx: u32 = if nx_i < 0i64 { 0u32 } else if nx_i > 65535i64 { 65535u32 } else { nx_i.to_u32() }
     let ny: u32 = if ny_i < 0i64 { 0u32 } else if ny_i > 65535i64 { 65535u32 } else { ny_i.to_u32() }
     let flags: u32 = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
     if action == 0u8 { flags = flags | MOUSEEVENTF_LEFTDOWN }
-    if action == 1u8 { flags = flags | MOUSEEVENTF_LEFTUP }
+    if action == 2u8 { flags = flags | MOUSEEVENTF_LEFTUP }
     let b = mouse_input(flags, nx, ny)
     let _ = send_input(INPUT_MOUSE, b)
 }
 
-pub fn inject_key(action: u8, android_code: u16) needs { User32 } {
-    let vk = match android_key_to_vk(android_code) { .Some(v) => v, .None => return }
-    let up = action == 1u8
-    let b = key_input(vk, up)
-    let _ = send_input(INPUT_KEYBOARD, b)
+/// Scroll packet 0x21: deltaX/deltaY in wheel notches (1.0 = WHEEL_DELTA 120).
+pub fn inject_scroll(dx: f32, dy: f32) needs { User32 } {
+    if dy != 0.0f32 {
+        let d: i64 = (dy * 120.0f32).to_i64()
+        if d != 0i64 {
+            let b = wheel_input(MOUSEEVENTF_WHEEL, d.to_i32(), false)
+            let _ = send_input(INPUT_MOUSE, b)
+        }
+    }
+    if dx != 0.0f32 {
+        let d: i64 = (dx * 120.0f32).to_i64()
+        if d != 0i64 {
+            let b = wheel_input(MOUSEEVENTF_HWHEEL, d.to_i32(), true)
+            let _ = send_input(INPUT_MOUSE, b)
+        }
+    }
 }
 
 test "mouse input is 40 bytes with flags at offset 20" {
@@ -102,7 +418,25 @@ test "key input sets vk and keyup flag" {
     assert b.len() == 40u64
     assert read_u32_le(b.view_of(), 0u64) == INPUT_KEYBOARD
     assert read_u32_le(b.view_of(), 8u64) == 0x41u32
-    assert read_u32_le(b.view_of(), 12u64) == KEYEVENTF_KEYUP
+    assert read_u32_le(b.view_of(), 12u64) == (KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)
+}
+
+test "key input scan puts scancode in high word and extended flag" {
+    let b = key_input_scan(0u16, 0x48u16, true, true)
+    assert read_u32_le(b.view_of(), 8u64) == 0x00480000u32
+    assert read_u32_le(b.view_of(), 12u64) == (KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)
+}
+
+test "wheel input layout vertical and horizontal" {
+    let v = wheel_input(MOUSEEVENTF_WHEEL, -120i32, false)
+    assert v.len() == 40u64
+    assert read_u32_le(v.view_of(), 12u64) == 0xFFFFFF88u32
+    assert read_u32_le(v.view_of(), 20u64) == MOUSEEVENTF_WHEEL
+    assert read_u32_le(v.view_of(), 8u64) == 0u32
+    let h = wheel_input(MOUSEEVENTF_HWHEEL, 240i32, true)
+    assert read_u32_le(h.view_of(), 8u64) == 240u32
+    assert read_u32_le(h.view_of(), 12u64) == 0u32
+    assert read_u32_le(h.view_of(), 20u64) == MOUSEEVENTF_HWHEEL
 }
 
 test "android keycodes map" {
@@ -111,4 +445,50 @@ test "android keycodes map" {
     assert android_key_to_vk(7u16) == Option.Some(0x30u16)
     assert android_key_to_vk(66u16) == Option.Some(0x0Du16)
     assert android_key_to_vk(999u16) is Option.None
+}
+
+test "full key table has vk scan and extended flags" {
+    let m1 = android_key_map(131u16)
+    if m1 is Option.Some(k) {
+        assert k.vk == 0x70u16 && k.scan == 0x3Bu16 && !k.extended
+    } else { assert false }
+    let m2 = android_key_map(19u16)
+    if m2 is Option.Some(k) {
+        assert k.vk == VK_UP && k.scan == 0x48u16 && k.extended
+    } else { assert false }
+    let m3 = android_key_map(57u16)
+    if m3 is Option.Some(k) {
+        assert k.vk == VK_LMENU && k.scan == 0x38u16 && !k.extended
+    } else { assert false }
+    let m4 = android_key_map(112u16)
+    if m4 is Option.Some(k) {
+        assert k.vk == VK_DELETE && k.scan == 0x53u16 && k.extended
+    } else { assert false }
+    let m5 = android_key_map(74u16)
+    if m5 is Option.Some(k) {
+        assert k.vk == VK_OEM_1 && k.scan == 0x27u16 && !k.extended
+    } else { assert false }
+    let m6 = android_key_map(154u16)
+    if m6 is Option.Some(k) {
+        assert k.vk == VK_DIVIDE && k.scan == 0x35u16 && k.extended
+    } else { assert false }
+}
+
+test "evdev scancode fallback resolves extended keys" {
+    let a = resolve_key(999u16, 0x1Eu16)
+    if a is Option.Some(k) {
+        assert k.vk == 0u16 && k.scan == 0x1Eu16 && !k.extended
+    } else { assert false }
+    let b = resolve_key(999u16, 96u16)
+    if b is Option.Some(k) {
+        assert k.vk == 0u16 && k.scan == 0x1Cu16 && k.extended
+    } else { assert false }
+    assert resolve_key(999u16, 0u16) is Option.None
+    assert resolve_key(999u16, 300u16) is Option.None
+}
+
+test "meta modifiers mask" {
+    assert missing_mods_mask(META_SHIFT_ON | META_CTRL_ON, false, false, false, false) == 5u8
+    assert missing_mods_mask(META_ALT_ON | META_META_ON, false, true, false, false) == 8u8
+    assert missing_mods_mask(META_SHIFT_ON, true, false, false, false) == 0u8
 }

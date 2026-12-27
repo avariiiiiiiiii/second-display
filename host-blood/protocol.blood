@@ -5,6 +5,7 @@ pub const PKT_READY: u8 = 0x02
 pub const PKT_VIDEO: u8 = 0x10
 pub const PKT_CURSOR: u8 = 0x11
 pub const PKT_TOUCH: u8 = 0x20
+pub const PKT_SCROLL: u8 = 0x21
 pub const PKT_KEY: u8 = 0x22
 pub const PKT_PING: u8 = 0x30
 
@@ -33,6 +34,10 @@ pub fn read_u32_le(b: [u8], off: u64) -> u32 {
         v = b[off].to_u32() | (b[off + 1u64].to_u32() << 8u32) | (b[off + 2u64].to_u32() << 16u32) | (b[off + 3u64].to_u32() << 24u32)
     }
     v
+}
+
+pub fn read_f32_le(b: [u8], off: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(b, off))
 }
 
 pub fn read_u16_le(b: [u8], off: u64) -> u16 {
@@ -141,6 +146,13 @@ test "video packet layout and keyframe detection" {
     assert p[13] == 1u8
     let delta: [u8; 5] = [0u8, 0u8, 1u8, 0x02u8, 0x01u8]
     assert !is_hevc_keyframe(delta)
+}
+
+test "scroll payload float parsing" {
+    let b: [u8; 8] = [0u8, 0u8, 0x80u8, 0x3Fu8, 0u8, 0u8, 0x40u8, 0x40u8]
+    assert read_f32_le(b, 0u64) == 1.0f32
+    assert read_f32_le(b, 4u64) == 3.0f32
+    assert PKT_SCROLL == 0x21u8
 }
 
 test "cursor packet layout" {

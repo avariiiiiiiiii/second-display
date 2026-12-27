@@ -64,6 +64,7 @@ pub shareable extern service MfCall {
     @indirect fn buffer_lock(fp: u64, obj: u64, mut data: PtrOut, max_len: u64, mut cur_len: U32Out) -> i32;
     @indirect fn buffer_unlock(fp: u64, obj: u64) -> i32;
     @indirect fn buffer_set_len(fp: u64, obj: u64, len: u32) -> i32;
+    @indirect fn codec_set_u32(fp: u64, obj: u64, @ptr api: [u8], @ptr var: [u8]) -> i32;
 }
 
 // GUIDs as little-endian byte layouts.
@@ -82,6 +83,9 @@ pub const MF_MT_FRAME_RATE: [u8; 16] = [0xE8u8, 0xA2, 0x59, 0xC4, 0x2C, 0x3D, 0x
 pub const MF_MT_PIXEL_ASPECT_RATIO: [u8; 16] = [0x1Eu8, 0x6A, 0x37, 0xC6, 0x0A, 0x8D, 0x27, 0x40, 0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6]
 pub const IID_IMF_TRANSFORM: [u8; 16] = [0x21u8, 0xC1, 0x94, 0xBF, 0x05, 0x5B, 0x6F, 0x4E, 0x80, 0x00, 0xBA, 0x59, 0x89, 0x61, 0x41, 0x4D]
 pub const IID_IMF_MEDIA_EVENT_GENERATOR: [u8; 16] = [0x52u8, 0xBD, 0xD0, 0x2C, 0xD5, 0xBC, 0x89, 0x4B, 0xB6, 0x2C, 0xEA, 0xDC, 0x0C, 0x03, 0x1E, 0x7D]
+pub const IID_ICODEC_API: [u8; 16] = [0xC7u8, 0xB4, 0x1D, 0x90, 0xCE, 0x31, 0xA2, 0x41, 0x85, 0xDC, 0x8F, 0xA0, 0xBF, 0x41, 0xB8, 0xDA]
+pub const CODECAPI_AVENCMPVGOPSIZE: [u8; 16] = [0x26u8, 0x1B, 0xF3, 0x95, 0xA4, 0x95, 0xAA, 0x41, 0x93, 0x03, 0x24, 0x6A, 0x7F, 0xC6, 0xEE, 0xF1]
+pub const CODECAPI_AVENCVIDEOFORCEKEYFRAME: [u8; 16] = [0x98u8, 0x1B, 0x8C, 0x39, 0x53, 0x83, 0x5A, 0x47, 0x9E, 0xF2, 0x8F, 0x26, 0x5D, 0x26, 0x03, 0x45]
 
 pub const MF_VERSION: u32 = 0x00020070u32
 pub const MFT_ENUM_FLAG_HARDWARE: u32 = 0x00000004u32
@@ -131,6 +135,7 @@ pub struct HevcOpen {
 pub struct HevcEncoder {
     pub transform: u64,
     pub event_gen: u64,
+    pub codec_api: u64,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -151,6 +156,17 @@ pub struct HevcEncoder {
 
 fn enum_encoders(flags: u32, out_info: [u8; 32], mut activates: PtrOut, mut count: U32Out) -> i32 needs { Mf } {
     Mf.mft_enum_ex(MFT_CATEGORY_VIDEO_ENCODER[0u64..16u64], flags, Option.None, Option.Some(out_info[0u64..32u64]), mut activates, mut count)
+}
+
+/// VARIANT (VT_UI4 = 19) layout in 24 bytes: vt at 0, ulVal at 8.
+pub fn variant_u32_bytes(v: u32) -> [u8; 24] {
+    let b: [u8; 24] = [0u8; 24]
+    b[0] = 19u8
+    b[8] = (v & 0xFFu32).to_u8()
+    b[9] = ((v >> 8u32) & 0xFFu32).to_u8()
+    b[10] = ((v >> 16u32) & 0xFFu32).to_u8()
+    b[11] = ((v >> 24u32) & 0xFFu32).to_u8()
+    b
 }
 
 pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen needs { Mf, MfCall, std.Unsafe } {
@@ -253,11 +269,20 @@ pub fn hevc_open(width: u32, height: u32, fps: u32, bitrate: u32) -> HevcOpen ne
         mf_release(transform)
         return HevcOpen { enc: Option.None, stage: "QI(IMFMediaEventGenerator)", hr: hr_qi, mft_count: count.value, used_hw: used_hw }
     }
+    let api_out = PtrOut { value: 0u64 }
+    let hr_api = MfCall.query_interface(com_slot(transform, 0u64), transform, IID_ICODEC_API[0u64..16u64], mut api_out)
+    let codec_api: u64 = if hr_api >= 0i32 { api_out.value } else { 0u64 }
+    if codec_api != 0u64 {
+        let gop: u32 = if fps * 2u32 > 0u32 { fps * 2u32 } else { 1u32 }
+        let gvar = variant_u32_bytes(gop)
+        let _ = MfCall.codec_set_u32(com_slot(codec_api, 8u64), codec_api, CODECAPI_AVENCMPVGOPSIZE[0u64..16u64], gvar[0u64..24u64])
+    }
     let _ = MfCall.process_message(com_slot(transform, 23u64), transform, MFT_MESSAGE_BEGIN_STREAMING, 0u64)
     let _ = MfCall.process_message(com_slot(transform, 23u64), transform, MFT_MESSAGE_START_OF_STREAM, 0u64)
     let enc = HevcEncoder {
         transform: transform,
         event_gen: eg_out.value,
+        codec_api: codec_api,
         width: width,
         height: height,
         fps: fps,
@@ -284,11 +309,20 @@ pub fn hevc_close(mut e: HevcEncoder) needs { Mf, MfCall, std.Unsafe } {
         let _ = MfCall.process_message(com_slot(e.transform, 23u64), e.transform, MFT_MESSAGE_END_STREAMING, 0u64)
         let _ = MfCall.process_message(com_slot(e.transform, 23u64), e.transform, MFT_MESSAGE_FLUSH, 0u64)
     }
+    if e.codec_api != 0u64 { mf_release(e.codec_api); e.codec_api = 0u64 }
     mf_release(e.event_gen)
     mf_release(e.transform)
     e.event_gen = 0u64
     e.transform = 0u64
     let _ = Mf.mf_shutdown(MF_VERSION, 0u32)
+}
+
+/// Ask the encoder to emit the next frame as an IDR via ICodecAPI::SetValue(ForceKeyFrame).
+pub fn hevc_force_keyframe(e: HevcEncoder) -> bool needs { MfCall, std.Unsafe } {
+    if e.codec_api == 0u64 || e.faulted { return false }
+    let v = variant_u32_bytes(1u32)
+    let hr = MfCall.codec_set_u32(com_slot(e.codec_api, 8u64), e.codec_api, CODECAPI_AVENCVIDEOFORCEKEYFRAME[0u64..16u64], v[0u64..24u64])
+    hr >= 0i32
 }
 
 pub fn hevc_submit_frame(mut e: HevcEncoder, src: [u8], pts_micros: i64) needs { Mf } {
@@ -581,4 +615,13 @@ test "hevc constants pack frame size" {
     assert pack_u64(1920u32, 1080u32) == ((1920u64 << 32u64) | 1080u64)
     assert MEDIATYPE_VIDEO[0u64] == 0x76u8
     assert MFVIDEOFORMAT_HEVC[0u64] == 0x48u8
+}
+
+test "codec api variant u32 layout" {
+    let v = variant_u32_bytes(0x01020304u32)
+    assert v.len() == 24u64
+    assert v[0u64] == 19u8
+    assert v[8u64] == 0x04u8 && v[9u64] == 0x03u8 && v[10u64] == 0x02u8 && v[11u64] == 0x01u8
+    let f = variant_u32_bytes(1u32)
+    assert f[8u64] == 1u8 && f[9u64] == 0u8
 }

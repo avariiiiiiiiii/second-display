@@ -1,19 +1,23 @@
 <#
   Build Inno Setup installers for SecondDisplay hosts.
 
-  Outputs:
-    releases\SecondDisplay-Asm-Setup-<ver>*.exe
-    releases\SecondDisplay-HolyC-Setup-<ver>*.exe
+  Outputs (seven hosts):
+    releases\SecondDisplay-Asm-Setup-<ver>.exe
+    releases\SecondDisplay-HolyC-Setup-<ver>.exe
     releases\SecondDisplay-Zig-Setup-<ver>.exe
     releases\SecondDisplay-Native-Rust-Setup-<ver>.exe
+    releases\SecondDisplay-Rust-Setup-<ver>.exe
+    releases\SecondDisplay-CSharp-Setup-<ver>.exe
+    releases\SecondDisplay-Blood-Setup-<ver>.exe
 
   Usage:
     powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
-    powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Version 1.0.0
+    powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Version 1.2.0
+    powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Blood -Version 1.2.0
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.2.0',
     [string]$Target = '',
     [string]$Iscc = '',
     [switch]$SkipHostBuild
@@ -133,6 +137,33 @@ if ((-not (Test-Path $zigExe)) -and (-not $SkipHostBuild)) {
     if ($LASTEXITCODE -ne 0) { throw "Zig host build failed ($LASTEXITCODE)" }
 }
 
+$bloodExe = Join-Path $root 'build\host-blood\SecondDisplay.Host.Blood.exe'
+$needBlood = (-not $Target) -or ($Target -ieq 'Blood') -or ($Target -ieq 'SecondDisplay (Blood)')
+if ($needBlood) {
+    $bloodCompiler = $null
+    $localBlood = Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin\blood.exe'
+    if (Test-Path $localBlood) {
+        $bloodCompiler = $localBlood
+    } else {
+        $bloodCmd = Get-Command blood.exe -ErrorAction SilentlyContinue
+        if ($bloodCmd) { $bloodCompiler = $bloodCmd.Source }
+    }
+    if ((-not (Test-Path $bloodExe)) -and (-not $SkipHostBuild)) {
+        if (-not $bloodCompiler) {
+            throw "Blood compiler not found. Install Blood 0.0.25+ (expected $env:LOCALAPPDATA\Programs\Blood\bin\blood.exe or blood.exe on PATH)."
+        }
+        Write-Host "Building Blood Host ($bloodCompiler)..." -ForegroundColor Yellow
+        New-Item -ItemType Directory -Force -Path (Split-Path $bloodExe -Parent) | Out-Null
+        Push-Location (Join-Path $root 'host-blood')
+        try {
+            & $bloodCompiler build blood_host.main -o $bloodExe
+        } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { throw "Blood host build failed ($LASTEXITCODE)" }
+    } elseif (-not (Test-Path $bloodExe)) {
+        throw "Blood host binary not found: $bloodExe (install Blood 0.0.25+ and rebuild without -SkipHostBuild)."
+    }
+}
+
 # ---------------------------------------------------------------- 3) Stage and Compile Hosts
 $allTargets = @(
     @{
@@ -188,6 +219,15 @@ $allTargets = @(
         IsDirectory = $false
         HostName = 'SecondDisplay.Host.Zig.exe'
         StagingDir = (Join-Path $root 'build\staging-zig')
+    },
+    @{
+        Name = 'Blood'
+        Short = 'Blood'
+        Iss = (Join-Path $root 'installer\SecondDisplay-Blood.iss')
+        HostSource = $bloodExe
+        IsDirectory = $false
+        HostName = 'SecondDisplay.Host.Blood.exe'
+        StagingDir = (Join-Path $root 'build\staging-blood')
     }
 )
 
@@ -198,7 +238,7 @@ $targets = if ($Target) {
 }
 
 if (-not $targets -or $targets.Count -eq 0) {
-    throw "No matching targets found for '$Target'. Valid options: Asm, HolyC, CSharp, Rust, Native-Rust, Zig"
+    throw "No matching targets found for '$Target'. Valid options: Asm, HolyC, CSharp, Rust, Native-Rust, Zig, Blood"
 }
 
 $produced = @()

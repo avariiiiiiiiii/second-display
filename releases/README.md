@@ -14,14 +14,15 @@
 | `SecondDisplay-Asm-Setup-1.1.0.exe`    | Единый мультиязычный установщик хоста на **чистом Assembly (x64)** |
 | `SecondDisplay-Rust-Setup-1.1.0.exe`   | Единый мультиязычный установщик хоста на **Rust** |
 | `SecondDisplay-Zig-Setup-1.1.0.exe`    | Единый мультиязычный установщик хоста на **Zig** |
+| `SecondDisplay-Blood-Setup-1.2.0.exe`  | Единый мультиязычный установщик хоста на **Blood (0.0.25+)** |
 | `android/app-debug.apk`                | Android-клиент (debug APK, `client-rs` + встроенный ADB Guard) |
 
 ## Как собрать установщики (Windows)
 
-Сборка всех 6 установщиков (или конкретного):
+Сборка всех 7 установщиков (или конкретного):
 
 ```powershell
-# Собрать все 6 установщиков:
+# Собрать все 7 установщиков (версия по умолчанию 1.2.0):
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
 
 # Либо собрать конкретный движок хоста:
@@ -31,6 +32,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target As
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Rust
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Native-Rust -Version 1.1.0
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Blood -Version 1.2.0
 
 # Только перепаковать без пересборки хоста:
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig -Version 1.1.0 -SkipHostBuild
@@ -65,6 +67,27 @@ gh release create v0.1 `
 ```
 
 ## Журнал релизов
+
+### 1.2.0 — Blood host + установщик Blood (2026-12-27)
+
+- Добавлен седьмой движок хоста — **Blood** (`host-blood/`, Blood 0.0.25, FFI/COM через `@indirect`).
+  В хосте: полный паритет ввода (таблица Android keycode → VK + PS/2 set-1 scancode/extended, synthetic meta-модификаторы,
+  fallback по evdev scancode, SCROLL 0x21, авто-отпускание всех клавиш/ЛКМ при отключении), периодический keyframe
+  (ICodecAPI ForceKeyFrame + 1.5 с fallback-пересоздание энкодера, watchdog 6 с, ретраи открытия),
+  опции `--fps N|auto`, `--max-fps N`, `--bitrate N` (12..20 Мбит/с, дефолт adaptive 30 fps / 12 Мбит/с).
+- `installer/SecondDisplay-Blood.iss` (Inno Setup 6, RU/EN, `SecondDisplay.Host.Blood.exe`, задача `SecondDisplayHostBlood`,
+  `-PushApk`, `-PurgeLogs`, уникальный AppId) и цель `Blood` в `scripts\build-installers.ps1` (7 установщиков, дефолт версии 1.2.0).
+- Собран `releases\SecondDisplay-Blood-Setup-1.2.0.exe` — **9 070 436 байт (8,65 МБ)**, RU/EN,
+  SHA256 `cddc08d3849c22e0a8e2c3ea15e4269373315885fd0f9cdc574d6bd286a6d241`.
+  Остальные установщики в `releases\` остались версии **1.1.0** (не пересобирались локально); CI собирает все 7 в версии 1.2.0.
+- CI (`.github/workflows/ci.yml`): установка Blood 0.0.25 (zip с GitHub, проверка SHA256
+  `5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914`, распаковка в `%LOCALAPPDATA%\Programs\Blood`),
+  шаг `blood check` / `blood test` / `blood build`, сборка всех 7 установщиков 1.2.0 и артефакт `seconddisplay-windows-1.2.0`.
+- Проверки: `blood check` ok, `blood test` **24/24**, `blood build` ok, `host-blood\smoke.ps1` — **SMOKE OK**
+  (`--listen-stream-test 5`: `frames=107 keyframes=2 rebuilds=1 kf_forced=2 enc_fault=0 cap_err=0`;
+  `--listen-stream-test 2 --fps 15 --bitrate 16`: READY 1920x1080@15).
+- Не сделано/заблокировано: GPU zero-copy DXGI→VPP→NV12→MFT (оставлен рабочий CPU-путь, задокументировано);
+  end-to-end `--auto` с реальным планшетом (планшет рапортует «Screen is off / asleep»), VDD/задачи не трогались.
 
 ### v1.1.0 — 2026-12-27
 

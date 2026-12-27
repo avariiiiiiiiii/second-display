@@ -54,6 +54,30 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\zig" | Out-Null
           Copy-Item "$zigDir\*" "$env:LOCALAPPDATA\zig" -Recurse -Force
 
+      - name: Install Blood 0.0.25
+        shell: pwsh
+        run: |
+          $ver = '0.0.25'
+          $sha = '5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914'
+          $zip = Join-Path $env:TEMP "blood-$ver-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $sha) { throw "Blood $ver archive SHA256 mismatch: $actual (expected $sha)" }
+          $tmp = Join-Path $env:TEMP "blood-extract-$ver"
+          if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $exe = Get-ChildItem $tmp -Recurse -Filter blood.exe | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+          if (-not $exe) { throw "Invalid Blood archive layout: bin\blood.exe not found" }
+          $rootDir = Split-Path (Split-Path $exe.FullName -Parent) -Parent
+          $dest = Join-Path $env:LOCALAPPDATA 'Programs\Blood'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item (Join-Path $rootDir '*') $dest -Recurse -Force
+          $llvm = 'C:\Program Files\LLVM\bin'
+          if (Test-Path $llvm) { Add-Content -Path $env:GITHUB_PATH -Value $llvm }
+          & (Join-Path $dest 'bin\blood.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw "blood --version failed" }
+
       - name: Host unit tests
         shell: pwsh
         run: |
@@ -63,6 +87,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "host-rs tests failed" }
           dotnet test host-c#\SecondDisplay.Host.Tests\SecondDisplay.Host.Tests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { throw "C# tests failed" }
+
+      - name: Blood host check, test and build
+        shell: pwsh
+        run: |
+          $blood = Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin\blood.exe'
+          Push-Location host-blood
+          try {
+            & $blood check
+            if ($LASTEXITCODE -ne 0) { throw "blood check failed" }
+            & $blood test
+            if ($LASTEXITCODE -ne 0) { throw "blood test failed" }
+            & $blood build blood_host.main -o host-blood.exe
+            if ($LASTEXITCODE -ne 0) { throw "blood build failed" }
+            & .\host-blood.exe --version
+            if ($LASTEXITCODE -ne 0) { throw "host-blood --version failed" }
+          } finally { Pop-Location }
 
       - name: Build hosts and Android client
         shell: pwsh
@@ -78,18 +118,18 @@ jobs:
           gradle -p android\SecondDisplay :app:testDebugUnitTest :app:assembleDebug --console=plain
           if ($LASTEXITCODE -ne 0) { throw "gradle build/test failed" }
 
-      - name: Build all six installers
+      - name: Build all seven installers
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path releases\android | Out-Null
           Copy-Item android\SecondDisplay\app\build\outputs\apk\debug\app-debug.apk releases\android\app-debug.apk -Force
-          powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Version 1.0.0
+          powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Version 1.2.0
           if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
-          Get-FileHash releases\SecondDisplay-*-Setup-1.0.0.exe, releases\android\app-debug.apk -Algorithm SHA256 | Format-Table -AutoSize
+          Get-FileHash releases\SecondDisplay-*-Setup-1.2.0.exe, releases\android\app-debug.apk -Algorithm SHA256 | Format-Table -AutoSize
 
       - uses: actions/upload-artifact@v4
         with:
-          name: seconddisplay-windows-1.0.0
+          name: seconddisplay-windows-1.2.0
           path: |
-            releases/SecondDisplay-*-Setup-1.0.0.exe
+            releases/SecondDisplay-*-Setup-1.2.0.exe
             releases/android/app-debug.apk

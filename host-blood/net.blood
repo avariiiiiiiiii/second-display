@@ -5,24 +5,42 @@ pub fn serve_listener(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.
     std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 16 })?
 }
 
-pub fn read_handshake(client: std.os.Fd) -> bool needs { std.sys.Net } {
+pub struct HelloInfo {
+    pub ok: bool,
+    pub width: u32,
+    pub height: u32,
+    pub density: u32,
+    pub refresh: u32,
+}
+
+pub fn read_hello(client: std.os.Fd) -> HelloInfo needs { std.sys.Net } {
+    let bad = HelloInfo { ok: false, width: 0u32, height: 0u32, density: 0u32, refresh: 0u32 }
     let rx = std.bytes.Bytes.with_capacity(256)
     let header: bool = false
     while !header {
-        let n = std.sys.Net.recv_upto(client, mut rx, 5u64) catch { _ => return false }
-        if n == 0u64 && rx.len() < 5u64 { return false }
+        let n = std.sys.Net.recv_upto(client, mut rx, 5u64) catch { _ => return bad }
+        if n == 0u64 && rx.len() < 5u64 { return bad }
         if rx.len() >= 5u64 { header = true }
     }
     let hdr = rx.view_of()
-    if hdr[0] != PKT_HELLO { return false }
+    if hdr[0] != PKT_HELLO { return bad }
     let len = read_u32_le(hdr, 1u64).to_u64()
-    let need: u64 = 5u64 + len
-    if need > 256u64 { need = 256u64 }
+    let need0: u64 = 5u64 + len
+    let need: u64 = if need0 > 256u64 { 256u64 } else { need0 }
     while rx.len() < need {
-        let n = std.sys.Net.recv_upto(client, mut rx, need - rx.len()) catch { _ => return false }
-        if n == 0u64 { return false }
+        let n = std.sys.Net.recv_upto(client, mut rx, need - rx.len()) catch { _ => return bad }
+        if n == 0u64 { return bad }
     }
-    true
+    let v = rx.view_of()
+    let width: u32 = if len >= 4u64 { read_u32_le(v, 5u64) } else { 0u32 }
+    let height: u32 = if len >= 8u64 { read_u32_le(v, 9u64) } else { 0u32 }
+    let density: u32 = if len >= 12u64 { read_u32_le(v, 13u64) } else { 0u32 }
+    let refresh: u32 = if len >= 16u64 { read_u32_le(v, 17u64) } else { 0u32 }
+    HelloInfo { ok: true, width: width, height: height, density: density, refresh: refresh }
+}
+
+pub fn read_handshake(client: std.os.Fd) -> bool needs { std.sys.Net } {
+    read_hello(client).ok
 }
 
 /// Accepts one client, answers READY and keeps the session alive with PING heartbeats.
