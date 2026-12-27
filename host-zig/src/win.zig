@@ -72,6 +72,8 @@ pub const ProcessMemoryCounters = extern struct {
     peak_pagefile_usage: usize,
 };
 pub extern "psapi" fn GetProcessMemoryInfo(hProcess: ?*anyopaque, counters: *ProcessMemoryCounters, cb: DWORD) BOOL;
+pub const UnhandledExceptionFilter = *const fn (?*anyopaque) callconv(.C) i32;
+pub extern "kernel32" fn SetUnhandledExceptionFilter(filter: ?UnhandledExceptionFilter) ?UnhandledExceptionFilter;
 pub extern "shell32" fn IsUserAnAdmin() BOOL;
 pub extern "shell32" fn ShellExecuteA(
     hwnd: ?*anyopaque,

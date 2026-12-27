@@ -798,3 +798,9 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 
 **Итог CI и релиза (27.12.2026):** GitHub Actions `.github/workflows/ci.yml` — успешный прогон на `main` (7m20s) и теге `v1.0.0` (6m00s): Host unit tests, сборка всех 6 хостов, Android 4 ABI + Gradle test (8/8) + APK, сборка 6 установщиков 1.0.0. GitHub Release **v1.0.0** опубликован (не draft, latest), все 7 ассетов + `SHA256SUMS` загружены и их sha256-дайджесты совпадают с локальными контрольными суммами. Тег `v1.0.0` указывает на финальный коммит.
 Итог чек-листа: **138 пунктов — 118 `[x]`, 11 `[~]`, 9 `[ ]`** (из незакрытых: драйвер, подпись, Linux/macOS/ARM64/iOS, E2E/soak, адаптивный битрейт, 500-мс PTS-порог, паник-хуки и тесты Zig/HolyC/asm, диагностические режимы Zig/HolyC/asm, smoke установки скачанного установщика).
+
+
+## 2026-12-27: v1.1.0
+
+Версии выровнены на 1.1.0 (Cargo host-rs/host-native-rs 1.1.0, C# csproj/manifest/баннер, Android versionName 1.1.0/versionCode 2, баннеры Zig/HolyC/asm, default версии в build-installers.ps1). Добавлен перехват необработанных исключений/паник в лог в Zig (`SetUnhandledExceptionFilter`), HolyC (`HostUnhandledFilter`) и asm (`crash_filter`) — теперь логирование падений есть во всех 6. HolyC получил `--fps 30|60|90|120` и `--bitrate 12..20` (парсинг `GetCommandLineA`). Собраны все 6 установщиков 1.1.0, APK 1.1.0 (4 ABI, versionCode 2), `SHA256SUMS`; опубликован GitHub Release v1.1.0.
+Проверки: `cargo test` host-rs/native 3/3, `host-zig/asm/holyc` build OK, `dotnet publish` C#, Gradle BUILD SUCCESSFUL, `build-installers.ps1 -Version 1.1.0` — 6/6; CI на v1.1.0 — см. GitHub Actions.

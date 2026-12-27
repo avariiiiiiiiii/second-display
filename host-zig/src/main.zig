@@ -414,7 +414,21 @@ fn relaunchElevated() bool {
     return true;
 }
 
+fn crashFilter(info: ?*anyopaque) callconv(.C) i32 {
+    var code: u32 = 0;
+    if (info) |p| {
+        const ep: [*]const ?*const anyopaque = @ptrCast(@alignCast(p));
+        if (ep[0]) |er| {
+            const erp: [*]const u32 = @ptrCast(@alignCast(er));
+            code = erp[0];
+        }
+    }
+    w.logz("UNHANDLED EXCEPTION code=0x{X:0>8}\n", .{code});
+    return 0; // EXCEPTION_CONTINUE_SEARCH
+}
+
 pub fn main() !void {
+    _ = w.SetUnhandledExceptionFilter(crashFilter);
     // Manual launch without administrator rights: re-launch elevated (UAC RunAs), like the
     // manifests of the other hosts do. The scheduled task already runs with Highest.
     if (relaunchElevated()) return;
@@ -448,7 +462,7 @@ pub fn main() !void {
         return;
     }
 
-    w.logz("=== SecondDisplay Zig Host (Windows target) ===\n", .{});
+    w.logz("=== SecondDisplay Zig Host (Windows target) v1.1.0 ===\n", .{});
 
     _ = w.SetConsoleCtrlHandler(ctrlHandler, 1);
 

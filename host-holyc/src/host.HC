@@ -14,6 +14,32 @@
 
 // Actually bound listen port (ephemeral: the OS picks it, adb reverse maps tablet 27315 to it).
 int g_host_port = PORT;
+// CLI-configurable stream settings: --fps 30|60|90|120, --bitrate 12..20 (Mbps).
+U32 g_stream_fps = 30;
+U32 g_bitrate_bps = 12000000;
+
+U32 ParseCmdlineU32(char *cmd, char *key)
+{
+    char *p = strstr(cmd, key);
+    if (!p) return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == '=') p++;
+    U32 v = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (U32)(*p - '0');
+        p++;
+    }
+    return v;
+}
+
+LONG WINAPI HostUnhandledFilter(EXCEPTION_POINTERS *ep)
+{
+    DWORD code = 0;
+    if (ep && ep->ExceptionRecord) code = ep->ExceptionRecord->ExceptionCode;
+    fprintf(stdout, "UNHANDLED EXCEPTION code=0x%08lX\n", (unsigned long)code);
+    fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 #define PKT_HELLO       0x01
 #define PKT_READY       0x02
 #define PKT_VIDEO       0x10
@@ -326,10 +352,10 @@ U0 SendReady(I64 sock)
     U8 ready_buf[13];
     PktWrite32(ready_buf + 0, STREAM_W);
     PktWrite32(ready_buf + 4, STREAM_H);
-    PktWrite32(ready_buf + 8, STREAM_REFRESH);
+    PktWrite32(ready_buf + 8, g_stream_fps);
     ready_buf[12] = CODEC_HEVC;
     SendPacket(sock, PKT_READY, 13, ready_buf);
-    "READY sent (%dx%d refresh=%d codec=%d)\n", STREAM_W, STREAM_H, STREAM_REFRESH, CODEC_HEVC;
+    "READY sent (%dx%d refresh=%d codec=%d)\n", STREAM_W, STREAM_H, g_stream_fps, CODEC_HEVC;
 }
 
 // Send 0x10 PKT_VIDEO packet: [pts_micros i64][is_key u8][annex-b payload]
@@ -789,7 +815,7 @@ U0 ServeOnce(I64 listen_sock)
     }
 
     // Initialise Media Foundation HEVC hardware/software encoder
-    if (!EncoderInit(STREAM_W, STREAM_H, STREAM_REFRESH, 12000000)) {
+    if (!EncoderInit(STREAM_W, STREAM_H, g_stream_fps, g_bitrate_bps)) {
         "EncoderInit failed\n";
         CaptureCleanup();
         client_alive = FALSE;
@@ -819,7 +845,9 @@ U0 ServeOnce(I64 listen_sock)
 
     static I64 last_watchdog_bytes = 0;
     last_watchdog_bytes = bytes_encoded;
-    "Starting video streaming loop @%d fps...\n", STREAM_REFRESH;
+    "Starting video streaming loop @%d fps, bitrate %u bps...\n", g_stream_fps, g_bitrate_bps;
+    I64 frame_dur_hns = 10000000 / (I64)g_stream_fps;
+    I64 frame_dur_us = 1000000 / (I64)g_stream_fps;
 
     while (client_alive) {
         // Send cursor position packet FIRST for instant zero-latency cursor response
@@ -835,7 +863,7 @@ U0 ServeOnce(I64 listen_sock)
             // CaptureScreen returns FALSE on duplicate/static frames: pace to ~60fps
             // instead of spin-feeding the same image (that was the CPU+commit blowup).
             if (CaptureFrame()) {
-                if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 333333)) {
+                if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, frame_dur_hns)) {
                     qpcLastFeed = qpcNow;
                 }
             } else if (has_valid_frame) {
@@ -843,8 +871,8 @@ U0 ServeOnce(I64 listen_sock)
                 // as the C#/Rust reference hosts do. A 10 fps keepalive starves the
                 // encoder and makes the tablet reconnect every ~5 s.
                 I64 idle_us = ((qpcNow.QuadPart - qpcLastFeed.QuadPart) * 1000000) / qpcFreq.QuadPart;
-                if (idle_us >= 33333) {
-                    if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, 333333)) {
+                if (idle_us >= frame_dur_us) {
+                    if (EncoderFeedNv12(frame_nv12, FRAME_NV12, pts_us, frame_dur_hns)) {
                         qpcLastFeed = qpcNow;
                     }
                 }
@@ -938,7 +966,15 @@ U0 Host_Main()
     }
 
     HostInitLog();
-    "=== SecondDisplay HolyC Host (Windows target) ===\n";
+    {
+        char *cmdline = GetCommandLineA();
+        U32 fps = ParseCmdlineU32(cmdline, "--fps");
+        if (fps == 30 || fps == 60 || fps == 90 || fps == 120) g_stream_fps = fps;
+        U32 br = ParseCmdlineU32(cmdline, "--bitrate");
+        if (br >= 12 && br <= 20) g_bitrate_bps = br * 1000000;
+    }
+    SetUnhandledExceptionFilter(HostUnhandledFilter);
+    "=== SecondDisplay HolyC Host (Windows target) v1.1.0 ===\n";
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);

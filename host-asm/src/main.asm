@@ -87,6 +87,7 @@ EXTERN EnumDisplayDevicesA:PROC
 EXTERN ChangeDisplaySettingsExA:PROC
 EXTERN MoveFileExA:PROC
 EXTERN GetTickCount:PROC
+EXTERN SetUnhandledExceptionFilter:PROC
 EXTERN GetCurrentProcess:PROC
 EXTERN GetProcessMemoryInfo:PROC
 
@@ -180,7 +181,8 @@ szAmStop  db "adb.exe shell am force-stop com.seconddisplay.client", 0
 pingPkt   db 30h,0,0,0,0
 szNoVideoReset db "Watchdog: no encoded video for >6s, resetting session...", 13, 10, 0
 szMemLimit db "Host memory limit exceeded (commit>8000 MB or working set>300 MB) - exiting so the task restarts us clean", 13, 10, 0
-msg       db "] SecondDisplay Host (asm) v0.1", 13, 10, 0
+szCrash db "UNHANDLED EXCEPTION code=", 0
+msg       db "] SecondDisplay Host (asm) v1.1.0", 13, 10, 0
 msg_len   equ $ - msg - 1
 szAdbTail db "adb devices:", 13, 10, 0
 szAdbTail_len equ $ - szAdbTail - 1
@@ -5049,6 +5051,23 @@ el_cleanup_done:
     ret
 run_encoder_loop endp
 
+; Unhandled exception filter: record the exception code in the host log.
+crash_filter proc
+    sub     rsp, 28h
+    test    rcx, rcx
+    jz      cf_done
+    mov     rax, qword ptr [rcx]
+    test    rax, rax
+    jz      cf_done
+    mov     edx, dword ptr [rax]
+    lea     rcx, szCrash
+    call    emit_num
+cf_done:
+    xor     eax, eax
+    add     rsp, 28h
+    ret
+crash_filter endp
+
 ; Memory watchdog: every 60 s check commit/working set; exit(1) past the limits.
 check_memory_limit proc
     push    rbx
@@ -5136,6 +5155,8 @@ main proc
     jne     main_mutex_ok
     jmp     done
 main_mutex_ok:
+    lea     rcx, crash_filter
+    call    SetUnhandledExceptionFilter
 
     ; ---- DIAGNOSTIC: bisect the startup with the tray class registration ----
     ; ---- env: LOCALAPPDATA ----

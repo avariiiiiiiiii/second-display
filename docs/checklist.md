@@ -40,9 +40,9 @@
 
 ### 2.2. Производительность и частота кадров (FPS)
 - [x] **Минимальный FPS:** **30 FPS** — везде является рабочим/default-потолком (Rust/C# — `--max-fps` по умолчанию 30; Zig/HolyC/asm — `STREAM_REFRESH = 30`). Живой замер после фикса декодера: 29.7 fps.
-- [~] **Целевой FPS:** **60 / 90 / 120** переключаются через CLI `--fps <n>` (или `--max-fps`) в **C#**, обоих **Rust** и **Zig**; дефолт 30; в **asm/HolyC** частота зашита (30). UI-переключателя нет.
+- [~] **Целевой FPS:** **60 / 90 / 120** переключаются через CLI `--fps <n>` (или `--max-fps`) в **C#**, обоих **Rust**, **Zig** и **HolyC** (27.12.2026); дефолт 30; в **asm** частота зашита (30). UI-переключателя нет.
 - [x] **Аппаратный энкодер:** аппаратный HEVC (Media Foundation MFT, QuickSync) — во всех шести; программный фоллбэк (`MFT_ENUM_FLAG_ALL` при 0 hardware-MFT) добавлен 27.12.2026 в `host-rs`, `host-native-rs` и `host-asm` (в C#/Zig/HolyC был).
-- [~] **Битрейт:** настраиваемый **12–20 Мбит/с** через `--bitrate <mbps>` в **C#**, обоих **Rust** и **Zig** (дефолт 12); в **asm/HolyC** зашито 12 Мбит/с; адаптивного изменения по пропускной способности нет.
+- [~] **Битрейт:** настраиваемый **12–20 Мбит/с** через `--bitrate <mbps>` в **C#**, обоих **Rust**, **Zig** и **HolyC** (дефолт 12, 27.12.2026); в **asm** зашито 20 Мбит/с; адаптивного изменения по пропускной способности нет.
 - [x] **Low-Latency режим:**
   - [x] Установка флага `MF_LOW_LATENCY = 1` для MFT кодировщика — во всех шести (asm — слот vtable 168, как в SDK).
   - [x] Установка сокетного флага `TCP_NODELAY = 1` (отключение алгоритма Нагла) для мгновенной отправки пакетов видео и курсора — во всех шести.
@@ -190,14 +190,14 @@
 - [x] **Сборка всех установщиков одной командой:** `scripts\build-installers.ps1` собирает 6 целей (`Asm, HolyC, CSharp, Rust, Native-Rust, Zig`) и кладёт `.exe` в `releases\`; `-SkipHostBuild` перепаковывает без пересборки хоста.
 - [x] **Состав установщика:** внутри каждого `.exe` — бинарник хоста (+ алиас `SecondDisplay.Host.exe`), `seconddisplay.ico`, `platform-tools` (adb + 2 dll), `app-debug.apk`, `seconddisplay-setup.ps1`. Проверено на staging Zig (27.12); у остальных собирается тем же кодом `build-installers.ps1`.
 - [x] **Бинарники не хранятся в git:** `releases\` в `.gitignore`; артефакты — локально/в Release assets.
-- [x] **Бинарники в GitHub Release (обязательно):** GitHub Release **v1.0.0** (27.12.2026) содержит 6 собранных установщиков `.exe` (Asm, C#, HolyC, Native Rust, Rust, Zig), `app-debug.apk` и `SHA256SUMS`.
+- [x] **Бинарники в GitHub Release (обязательно):** GitHub Release **v1.1.0** (27.12.2026) содержит 6 собранных установщиков `.exe` (Asm, C#, HolyC, Native Rust, Rust, Zig), `app-debug.apk` и `SHA256SUMS`; v1.0.0 остаётся предыдущим релизом.
 - [x] **Ассеты релиза = проверенные локальные артефакты:** имена/размеры совпадают с `releases\`, APK внутри установщиков собран из `releases\android\app-debug.apk` (4 ABI), старые версии в v1.0.0 не попали.
-- [x] **Контрольные суммы:** `releases\SHA256SUMS` (SHA-256 всех 6 `.exe` и `.apk`) сформирован и прикреплён к GitHub Release v1.0.0; пересчитан после пересборки HolyC-установщика с `requireAdministrator`.
+- [x] **Контрольные суммы:** `releases\SHA256SUMS` (SHA-256 всех 6 `.exe` и `.apk`) пересчитан для v1.1.0 и прикреплён к GitHub Release v1.1.0.
 - [ ] **Подпись кода Authenticode:** не выполнено — доверенного сертификата кода нет (в хранилище только WDK/драйверные тестовые сертификаты с непроверяемой цепочкой); установщики и хосты `NotSigned`.
-- [x] **CI:** GitHub Actions (`.github/workflows/ci.yml`, windows-latest) на push/тег: `cargo test` host-rs/native 3/3, `dotnet test`, сборка Zig/asm/HolyC, Android 4 ABI + Gradle `testDebugUnitTest` 8/8 + APK, сборка 6 установщиков, upload artifacts. Прогоны 27.12.2026 на `main` и теге `v1.0.0` — **success**.
-- [x] **Версионирование:** все 6 установщиков в релизе — **1.0.0**, тег и GitHub Release — **v1.0.0**; `build-installers.ps1` по умолчанию `-Version 1.0.0`. Старые локальные файлы Native Rust 0.1.x в релиз не входят.
+- [x] **CI:** GitHub Actions (`.github/workflows/ci.yml`, windows-latest) на push/тег: `cargo test` host-rs/native 3/3, `dotnet test`, сборка Zig/asm/HolyC, Android 4 ABI + Gradle `testDebugUnitTest` 8/8 + APK, сборка 6 установщиков, upload artifacts. Прогоны 27.12.2026 на `v1.0.0` — success; на `v1.1.0` — см. запись в `docs/status.md`.
+- [x] **Версионирование:** все 6 установщиков в релизе — **1.1.0**, тег и GitHub Release — **v1.1.0**; `build-installers.ps1` по умолчанию `-Version 1.1.0`; Cargo-пакеты, C#-манифест и Android `versionName`/`versionCode` — 1.1.0/2. Старые локальные файлы Native Rust 0.1.x в релизы не входят.
 - [x] **Индекс релизов:** `releases\README.md` — таблица актуальных артефактов, команды сборки и журнал; обновлён 27.12.2026 (6 установщиков).
-- [~] **Release notes и smoke-проверка скачанного:** release notes к v1.0.0 опубликованы (артефакты, новое, известные ограничения); хэши скачанных ассетов сверены с `SHA256SUMS`; полноценная установка скачанного `.exe` на чистой машине/профиле с `-PushApk` не выполнялась (нужны права администратора и планшет).
+- [~] **Release notes и smoke-проверка скачанного:** release notes к v1.1.0 опубликованы; SHA-256 дайджесты ассетов на GitHub сверены с `SHA256SUMS`; полноценная установка скачанного `.exe` на чистой машине/профиле с `-PushApk` не выполнялась (нужны права администратора и планшет).
 
 ---
 
@@ -216,7 +216,7 @@
 
 - [x] **Лог хоста в `%LOCALAPPDATA%\SecondDisplay\`:** `host.log` (C#, Rust, Native Rust), `host-zig.log` (Zig, с 27.12.2026), `host-asm.log` (asm), `host-holyc.log` (HolyC); установщик пишет `install.log`.
 - [x] **Ротация логов:** `.prev` при старте — во всех шести: Rust-хосты, C# (`TeeTextWriter`), Zig, HolyC и asm (добавлено 27.12.2026).
-- [~] **Логирование падений/паник:** C# — `AppDomain.UnhandledException`, оба Rust-хоста — `panic::set_hook` + `log_sync` (`host-rs` добавлено 27.12.2026); у Zig, HolyC, asm перехвата падений в лог нет.
+- [x] **Логирование падений/паник:** во всех шести: C# — `AppDomain.UnhandledException`, оба Rust-хоста — `panic::set_hook` + `log_sync`, Zig — `SetUnhandledExceptionFilter`, HolyC — `HostUnhandledFilter`, asm — `crash_filter` (код исключения пишется в лог; 27.12.2026).
 - [~] **Диагностические режимы:** `--probe`, `--selftest-hevc`, `--selftest-gpu`, `--cpu` — у обоих Rust-хостов; `SelfTest.cs` — у C#; у Zig/HolyC/asm аналогов нет.
 - [x] **Скрипты проверки:** `tools/check-tray-*.ps1`, `tools/tray-verify.ps1`, `scripts\watch-window-events.ps1`, self-test'ы MFT/DXGI.
 

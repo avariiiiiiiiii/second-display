@@ -102,7 +102,7 @@ string manualLogPath = Path.Combine(
     "SecondDisplay", "host.log");
 TeeTextWriter.Setup(manualLogPath);
 
-Console.WriteLine("SecondDisplay Host v0.1");
+Console.WriteLine("SecondDisplay Host v1.1.0");
 Console.WriteLine("=================================================");
 
 var opts = FpsOptions.FromArgs(args);

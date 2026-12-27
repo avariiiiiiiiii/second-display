@@ -8,12 +8,12 @@
 
 | Файл / Папка | Что это |
 |---|---|
-| `SecondDisplay-Native-Rust-Setup-1.0.0.exe` | Единый мультиязычный установщик хоста на **Native Rust (0 зависимостей)** |
-| `SecondDisplay-CSharp-Setup-1.0.0.exe` | Единый мультиязычный установщик хоста на **C# (.NET 8)** |
-| `SecondDisplay-HolyC-Setup-1.0.0.exe`  | Единый мультиязычный установщик хоста на **HolyC** |
-| `SecondDisplay-Asm-Setup-1.0.0.exe`    | Единый мультиязычный установщик хоста на **чистом Assembly (x64)** |
-| `SecondDisplay-Rust-Setup-1.0.0.exe`   | Единый мультиязычный установщик хоста на **Rust** |
-| `SecondDisplay-Zig-Setup-1.0.0.exe`    | Единый мультиязычный установщик хоста на **Zig** |
+| `SecondDisplay-Native-Rust-Setup-1.1.0.exe` | Единый мультиязычный установщик хоста на **Native Rust (0 зависимостей)** |
+| `SecondDisplay-CSharp-Setup-1.1.0.exe` | Единый мультиязычный установщик хоста на **C# (.NET 8)** |
+| `SecondDisplay-HolyC-Setup-1.1.0.exe`  | Единый мультиязычный установщик хоста на **HolyC** |
+| `SecondDisplay-Asm-Setup-1.1.0.exe`    | Единый мультиязычный установщик хоста на **чистом Assembly (x64)** |
+| `SecondDisplay-Rust-Setup-1.1.0.exe`   | Единый мультиязычный установщик хоста на **Rust** |
+| `SecondDisplay-Zig-Setup-1.1.0.exe`    | Единый мультиязычный установщик хоста на **Zig** |
 | `android/app-debug.apk`                | Android-клиент (debug APK, `client-rs` + встроенный ADB Guard) |
 
 ## Как собрать установщики (Windows)
@@ -29,11 +29,11 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target CS
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target HolyC
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Asm
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Rust
-powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Native-Rust -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Native-Rust -Version 1.1.0
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig
 
 # Только перепаковать без пересборки хоста:
-powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig -Version 1.0.0 -SkipHostBuild
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig -Version 1.1.0 -SkipHostBuild
 ```
 
 Каждый установщик является **мультиязычным** (автоматически определяет системный язык Windows и предлагает выбор Русский / English), содержит встроенный сертификат драйвера VDD, Android APK и инструменты ADB.
@@ -66,6 +66,14 @@ gh release create v0.1 `
 
 ## Журнал релизов
 
+### v1.1.0 — 2026-12-27
+
+- Версии выровнены на **1.1.0** (Cargo-пакеты обоих Rust-хостов, C# `Version`/манифест, Android `versionName=1.1.0`/`versionCode=2`, баннеры Zig/HolyC/asm, дефолт `build-installers.ps1`).
+- Перехват необработанных исключений/паник в лог добавлен в **Zig**, **HolyC** и **asm** (итого во всех 6 движках).
+- **HolyC** поддерживает `--fps 30|60|90|120` и `--bitrate 12..20` (как C#/Rust/Zig); в asm частота/битрейт пока фиксированные.
+- Все 6 установщиков пересобраны в версии 1.1.0; Android APK — 1.1.0 (4 ABI); `SHA256SUMS` пересчитан.
+
+
 ### v1.0.0 — 2026-12-27
 
 Первый публичный релиз установщиков всех **6 движков хоста** (Asm, C#, HolyC, Rust, Native Rust, Zig)
@@ -89,7 +97,7 @@ gh release create v0.1 `
 ### 2026-12-27 — установщик Zig добавлен в общий конвейер
 
 - `installer\SecondDisplay-Zig.iss` + цель `Zig` в `scripts\build-installers.ps1`.
-- Собран `releases\SecondDisplay-Zig-Setup-1.0.0.exe` (7,99 МБ, RU/EN, APK + ADB + иконка трея).
+- Собран `releases\SecondDisplay-Zig-Setup-1.1.0.exe` (7,99 МБ, RU/EN, APK + ADB + иконка трея).
 - Хост Zig переведён на GUI-подсистему (`--subsystem windows`) и пишет лог в
   `%LOCALAPPDATA%\SecondDisplay\host-zig.log`.
 
