@@ -50,8 +50,9 @@ jobs:
           Invoke-WebRequest -Uri "https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip" -OutFile zig.zip
           Expand-Archive zig.zip -DestinationPath zig-dist
           $zig = Get-ChildItem zig-dist -Recurse -Filter zig.exe | Select-Object -First 1
+          $zigDir = Split-Path $zig.FullName -Parent
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\zig" | Out-Null
-          Copy-Item $zig.FullName "$env:LOCALAPPDATA\zig\zig.exe" -Force
+          Copy-Item "$zigDir\*" "$env:LOCALAPPDATA\zig" -Recurse -Force
 
       - name: Host unit tests
         shell: pwsh
