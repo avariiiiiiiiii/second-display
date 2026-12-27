@@ -72,17 +72,28 @@ impl Orchestrator {
     }
 
     pub fn run(&self, ct: &AtomicBool) {
-        self.adb.start_server();
-        self.adb.restart_server("startup");
+        logline!("[orchestrator] checking devices...");
+        let mut devs = self.adb.list_devices();
+        logline!("[orchestrator] devices: {devs:?}");
+        if devs.is_empty() {
+            logline!("[orchestrator] no devices, starting adb server...");
+            self.adb.start_server();
+            devs = self.adb.list_devices();
+            logline!("[orchestrator] devices after ADB startup: {devs:?}");
+        }
         let mut last_reason = String::new();
         let mut last_reason_time = Instant::now();
 
-        // Reuse a leftover virtual display only when the tablet can take over the session.
-        if self.vdd_active()
-            && self.find_first_qualifying(&mut last_reason, &mut last_reason_time).is_some()
-        {
-            logline!("[orchestrator] Virtual display already up — reusing it as is");
+        // Reuse a leftover virtual display only when a ready tablet is present.
+        let has_qualifying_device = self
+            .find_first_qualifying(&mut last_reason, &mut last_reason_time)
+            .is_some();
+        if self.vdd_active() && has_qualifying_device {
+            logline!("[orchestrator] Virtual display already up — reusing it for the connected tablet");
         } else {
+            if self.vdd_active() {
+                logline!("[orchestrator] No ready tablet — disabling leftover virtual display");
+            }
             let _ = self.vdd.disable();
             display_config::restore_extend();
         }
@@ -259,11 +270,6 @@ impl Orchestrator {
             .find(|m| m.device == monitor.device)
             .unwrap_or(monitor);
 
-        if let Err(e) = self.adb.setup_reverse(serial) {
-            logline!("[orchestrator] SetupReverse failed: {e}");
-            return;
-        }
-
         let session = match StreamingSession::new(
             monitor.x,
             monitor.y,
@@ -271,6 +277,7 @@ impl Orchestrator {
             monitor.height,
             Some(monitor.device.clone()),
             self.opts.clone(),
+            0,
         ) {
             Ok(s) => Arc::new(s),
             Err(e) => {
@@ -278,6 +285,13 @@ impl Orchestrator {
                 return;
             }
         };
+
+        let host_port = session.listen_port();
+        logline!("[orchestrator] USB bridge: tablet tcp:27315 -> host tcp:{host_port}");
+        if let Err(e) = self.adb.setup_reverse(serial, host_port) {
+            logline!("[orchestrator] SetupReverse failed: {e}");
+            return;
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let session_run = Arc::clone(&session);
@@ -357,7 +371,7 @@ impl Orchestrator {
             if last_retry.elapsed() >= Duration::from_millis(2500) {
                 last_retry = Instant::now();
                 logline!("[orchestrator] Waiting for tablet — re-applying reverse + relaunching client...");
-                let _ = self.adb.setup_reverse(serial);
+                let _ = self.adb.setup_reverse(serial, session.listen_port());
                 self.adb.launch_client(serial);
             }
             Self::sleep_respecting(ct, 1000);
@@ -427,7 +441,7 @@ impl Orchestrator {
                     if no_client <= MAX_NO_CLIENT_POLLS {
                         if no_client % 3 == 1 && (readiness.ready || readiness.is_adb_transient()) {
                             logline!("[orchestrator] Relaunching client ({no_client}/{MAX_NO_CLIENT_POLLS})...");
-                            let _ = self.adb.setup_reverse(serial);
+                            let _ = self.adb.setup_reverse(serial, session.listen_port());
                             self.adb.launch_client(serial);
                         }
                     } else {

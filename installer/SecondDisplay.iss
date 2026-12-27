@@ -82,7 +82,7 @@ Name: "{group}\Удалить {#MyAppName}"; Filename: "{uninstallexe}"
 Filename: "{app}\SecondDisplay.Host.exe"; Description: "Запустить SecondDisplay сейчас"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -UnregisterTask"; Flags: runhidden waituntilterminated; RunOnceId: "UnregTask"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -UnregisterTask -PurgeLogs"; Flags: runhidden waituntilterminated; RunOnceId: "UnregTask"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\platform-tools"

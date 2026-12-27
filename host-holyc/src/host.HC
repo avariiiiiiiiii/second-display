@@ -11,6 +11,9 @@
 // - Runs adb reverse tcp:27315 tcp:27315 on startup.
 
 #define PORT            27315
+
+// Actually bound listen port (ephemeral: the OS picks it, adb reverse maps tablet 27315 to it).
+int g_host_port = PORT;
 #define PKT_HELLO       0x01
 #define PKT_READY       0x02
 #define PKT_VIDEO       0x10
@@ -439,18 +442,16 @@ U0 RunHidden(char *cmd)
 U0 AdbSetup()
 {
     if (!g_adb_ready) AdbPathInit();
-    "Configuring ADB reverse forwarding: tcp:%d -> tcp:%d\n", PORT, PORT;
+    "Configuring ADB reverse forwarding: tablet tcp:%d -> host tcp:%d\n", PORT, g_host_port;
     char serial[64];
     if (AdbLinkFirstDevice(serial, 64, 1500)) {
-        char local[64];
-        strcpy(local, "reverse:forward:tcp:27315;tcp:27315");
+        char local[96];
+        snprintf(local, sizeof(local), "reverse:forward:tcp:%d;tcp:%d", PORT, g_host_port);
         U8 out[64];
         if (AdbLinkTransportExec(serial, local, out, 64, 10000) >= 0) return;
     }
     char cmd[512];
-    strcpy(cmd, "\"");
-    strcat(cmd, g_adb_path);
-    strcat(cmd, "\" reverse tcp:27315 tcp:27315");
+    snprintf(cmd, sizeof(cmd), "\"%s\" reverse tcp:%d tcp:%d", g_adb_path, PORT, g_host_port);
     RunHidden(cmd);
 }
 
@@ -663,6 +664,22 @@ DWORD WINAPI TabletWatcherThread(LPVOID lpParam)
     while (TRUE) {
         Sleep(500);
         poll_cycle++;
+
+        // Memory watchdog: log once a minute and exit cleanly past the limits.
+        if (poll_cycle % 120 == 0) {
+            PROCESS_MEMORY_COUNTERS pmc;
+            MemSet(&pmc, 0, sizeof(pmc));
+            pmc.cb = sizeof(pmc);
+            if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+                U64 commit_mb = (U64)pmc.PagefileUsage / (1024 * 1024);
+                U64 ws_mb = (U64)pmc.WorkingSetSize / (1024 * 1024);
+                "[mem] commit %llu MB, working set %llu MB\n", commit_mb, ws_mb;
+                if (commit_mb > 8000 || ws_mb > 300) {
+                    "Host memory limit exceeded (commit %llu MB, working set %llu MB) - exiting so the task restarts us clean\n", commit_mb, ws_mb;
+                    ExitProcess(1);
+                }
+            }
+        }
 
         // Tray commands: on/off the host, or quit.
         int cmd = TrayTakeCommand();
@@ -892,6 +909,13 @@ U0 HostInitLog()
     snprintf(log_dir, sizeof(log_dir), "%s\\SecondDisplay", appdata);
     CreateDirectoryA(log_dir, NULL);
     snprintf(log_path, sizeof(log_path), "%s\\host-holyc.log", log_dir);
+    {
+        // Keep the previous run's log as host-holyc.log.prev, like the Rust hosts do.
+        char prev_path[MAX_PATH + 80];
+        snprintf(prev_path, sizeof(prev_path), "%s\\host-holyc.log.prev", log_dir);
+        remove(prev_path);
+        rename(log_path, prev_path);
+    }
     if (!freopen(log_path, "a", stdout)) return;
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -915,6 +939,7 @@ U0 Host_Main()
 
     HostInitLog();
     "=== SecondDisplay HolyC Host (Windows target) ===\n";
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
     WSADATA wsa;
@@ -922,8 +947,6 @@ U0 Host_Main()
         "WSAStartup failed\n";
         return;
     }
-    HANDLE watcher = CreateThread(NULL, 0, TabletWatcherThread, NULL, 0, NULL);
-    if (watcher) CloseHandle(watcher);
 
     // Tray icon: switch the host on/off and quit it without killing the process.
     HANDLE tray_thread = CreateThread(NULL, 0, TrayThreadProc, NULL, 0, NULL);
@@ -943,13 +966,21 @@ U0 Host_Main()
     MemSet(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(PORT);
+    addr.sin_port = 0; // ephemeral: ask the OS for a free port, then map 27315 -> it
 
     if (bind(listen_sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
-        "Bind to 0.0.0.0:%d failed\n", PORT;
+        "Bind to 0.0.0.0:0 failed\n";
         closesocket(listen_sock);
         WSACleanup();
         return;
+    }
+    {
+        sockaddr_in bound;
+        int bound_len = sizeof(bound);
+        MemSet(&bound, 0, sizeof(bound));
+        if (getsockname(listen_sock, (sockaddr*)&bound, &bound_len) == 0) {
+            g_host_port = ntohs(bound.sin_port);
+        }
     }
 
     if (listen(listen_sock, SOMAXCONN) != 0) {
@@ -959,7 +990,10 @@ U0 Host_Main()
         return;
     }
 
-    "TCP Server listening on 0.0.0.0:%d\n", PORT;
+    "TCP Server listening on 0.0.0.0:%d (tablet tcp:%d -> host tcp:%d)\n", g_host_port, PORT, g_host_port;
+
+    HANDLE watcher = CreateThread(NULL, 0, TabletWatcherThread, NULL, 0, NULL);
+    if (watcher) CloseHandle(watcher);
 
     while (TRUE) {
         ServeOnce((I64)listen_sock);

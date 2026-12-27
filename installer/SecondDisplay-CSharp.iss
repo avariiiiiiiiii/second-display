@@ -104,7 +104,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#HostExeName}"; WorkingDir
 Filename: "{app}\{#HostExeName}"; Parameters: "--auto"; Description: "{cm:RunNow}"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -ExeName ""{#HostExeName}"" -TaskName ""{#TaskName}"" -UnregisterTask"; Flags: runhidden waituntilterminated; RunOnceId: "UnregTask"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -ExeName ""{#HostExeName}"" -TaskName ""{#TaskName}"" -UnregisterTask -PurgeLogs"; Flags: runhidden waituntilterminated; RunOnceId: "UnregTask"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\platform-tools"

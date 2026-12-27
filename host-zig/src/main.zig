@@ -12,6 +12,28 @@ const power = @import("power.zig");
 var host_enabled: bool = true;
 
 pub const PORT: u16 = 27315;
+/// Actually bound listen port (ephemeral: the OS picks it, adb reverse maps tablet 27315 to it).
+var listen_port: u16 = PORT;
+/// Stream settings (CLI: --fps 30|60|90|120, --bitrate 12..20).
+var stream_fps: u32 = 30;
+var stream_bitrate_bps: u32 = 12_000_000;
+
+fn memoryWatchdog() void {
+    while (true) {
+        w.Sleep(60_000);
+        var c: w.ProcessMemoryCounters = std.mem.zeroes(w.ProcessMemoryCounters);
+        c.cb = @sizeOf(w.ProcessMemoryCounters);
+        if (w.GetProcessMemoryInfo(w.GetCurrentProcess(), &c, c.cb) != 0) {
+            const commit_mb = c.pagefile_usage / (1024 * 1024);
+            const ws_mb = c.working_set_size / (1024 * 1024);
+            w.logz("[mem] commit {d} MB, working set {d} MB\n", .{ commit_mb, ws_mb });
+            if (commit_mb > 8000 or ws_mb > 300) {
+                w.logz("Host memory limit exceeded (commit {d} MB, working set {d} MB) - exiting so the task restarts us clean\n", .{ commit_mb, ws_mb });
+                std.process.exit(1);
+            }
+        }
+    }
+}
 const PKT_HELLO: u8 = 0x01;
 const PKT_READY: u8 = 0x02;
 const PKT_VIDEO: u8 = 0x10;
@@ -52,10 +74,10 @@ fn sendReady(sock: w.Socket) void {
     var buf: [13]u8 = undefined;
     inp.writeU32(buf[0..4], cap.STREAM_W);
     inp.writeU32(buf[4..8], cap.STREAM_H);
-    inp.writeU32(buf[8..12], cap.STREAM_REFRESH);
+    inp.writeU32(buf[8..12], stream_fps);
     buf[12] = CODEC_H265;
     if (sendPacket(sock, PKT_READY, &buf)) {
-        w.logz("READY sent ({d}x{d} refresh={d} codec={d})\n", .{ cap.STREAM_W, cap.STREAM_H, cap.STREAM_REFRESH, CODEC_H265 });
+        w.logz("READY sent ({d}x{d} refresh={d} codec={d})\n", .{ cap.STREAM_W, cap.STREAM_H, stream_fps, CODEC_H265 });
     }
 }
 
@@ -147,7 +169,7 @@ fn serveOnce(listen_sock: w.Socket) void {
         return;
     }
 
-    if (!enc.encoderInit(cap.STREAM_W, cap.STREAM_H, cap.STREAM_REFRESH, 12_000_000, sendVideo)) {
+    if (!enc.encoderInit(cap.STREAM_W, cap.STREAM_H, stream_fps, stream_bitrate_bps, sendVideo)) {
         w.logz("EncoderInit failed\n", .{});
         enc.encoderCleanup();
         captureFailCleanup();
@@ -176,7 +198,9 @@ fn serveOnce(listen_sock: w.Socket) void {
     var frame_idx: i64 = 0;
     var last_feed: i64 = 0;
 
-    w.logz("Starting video streaming loop @{d} fps...\n", .{cap.STREAM_REFRESH});
+    w.logz("Starting video streaming loop @{d} fps, bitrate {d} bps...\n", .{ stream_fps, stream_bitrate_bps });
+    const frame_dur_us: i64 = @divTrunc(1_000_000, @as(i64, @intCast(stream_fps)));
+    const frame_dur_hns: i64 = @divTrunc(10_000_000, @as(i64, @intCast(stream_fps)));
 
     while (client_alive.load(.acquire)) {
         // Cursor first: zero-latency pointer response.
@@ -194,7 +218,7 @@ fn serveOnce(listen_sock: w.Socket) void {
 
         if (enc.enc_need_input) {
             if (cap.captureScreen()) {
-                if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 333_333)) {
+                if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, frame_dur_hns)) {
                     frame_idx += 1;
                     last_feed = now;
                 }
@@ -203,8 +227,8 @@ fn serveOnce(listen_sock: w.Socket) void {
                 // like the C#/Rust reference hosts. A slower keepalive starves the encoder and
                 // makes the tablet reconnect every ~5 s.
                 const idle_us = @divTrunc((now - last_feed) * 1_000_000, w.qpcFreq());
-                if (idle_us >= 33_333) {
-                    if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, 333_333)) {
+                if (idle_us >= frame_dur_us) {
+                    if (enc.encoderFeedNv12(cap.frame_nv12[0..], pts_us, frame_dur_hns)) {
                         frame_idx += 1;
                         last_feed = now;
                     }
@@ -268,7 +292,7 @@ fn watcherMain() void {
     if (was_ready) {
         w.logz("Startup: tablet ready. Ensuring VDD enabled...\n", .{});
         vdd.enable();
-        adb.setupReverse();
+        adb.setupReverse(listen_port);
     } else {
         w.logz("Startup: waiting for an unlocked tablet. Ensuring VDD disabled...\n", .{});
         vdd.disable();
@@ -326,12 +350,12 @@ fn watcherMain() void {
                 w.logz("Tablet ready. Enabling Virtual Display Driver...\n", .{});
                 vdd.enable();
                 w.Sleep(1500);
-                adb.setupReverse();
+                adb.setupReverse(listen_port);
                 adb.amStartClient();
                 was_ready = true;
             } else if (was_ready and !client_alive.load(.acquire)) {
                 if (@mod(poll_cycle, 6) == 0) {
-                    adb.setupReverse();
+                    adb.setupReverse(listen_port);
                     adb.amStartClient();
                 }
             }
@@ -360,8 +384,60 @@ fn trayMain() void {
     tray.start();
 }
 
+fn relaunchElevated() bool {
+    if (w.IsUserAnAdmin() != 0) return false;
+    var exe_buf: [512]u8 = undefined;
+    const n = w.GetModuleFileNameA(null, &exe_buf, exe_buf.len);
+    if (n == 0 or n >= exe_buf.len) return false;
+    exe_buf[n] = 0;
+    // Preserve command-line arguments (quoted) across the UAC relaunch.
+    var params_buf: [2048]u8 = undefined;
+    var len: usize = 0;
+    if (std.process.argsAlloc(std.heap.page_allocator)) |args| {
+        defer std.process.argsFree(std.heap.page_allocator, args);
+        for (args[1..], 0..) |arg, i| {
+            if (i > 0 and len < params_buf.len) { params_buf[len] = ' '; len += 1; }
+            if (len < params_buf.len) { params_buf[len] = '"'; len += 1; }
+            for (arg) |ch| {
+                if (len + 2 >= params_buf.len) break;
+                if (ch == '"') { params_buf[len] = '\\'; len += 1; }
+                params_buf[len] = ch;
+                len += 1;
+            }
+            if (len < params_buf.len) { params_buf[len] = '"'; len += 1; }
+        }
+    } else |_| {}
+    params_buf[len] = 0;
+    const exe_z: [*:0]const u8 = @ptrCast(&exe_buf);
+    const params_z: [*:0]const u8 = @ptrCast(&params_buf);
+    _ = w.ShellExecuteA(null, "runas", exe_z, params_z, null, 1);
+    return true;
+}
+
 pub fn main() !void {
+    // Manual launch without administrator rights: re-launch elevated (UAC RunAs), like the
+    // manifests of the other hosts do. The scheduled task already runs with Highest.
+    if (relaunchElevated()) return;
     w.qpcInit();
+    _ = w.SetPriorityClass(w.GetCurrentProcess(), w.HIGH_PRIORITY_CLASS);
+    // Optional CLI: --fps 30|60|90|120 and --bitrate 12..20 (Mbps).
+    if (std.process.argsAlloc(std.heap.page_allocator)) |args| {
+        defer std.process.argsFree(std.heap.page_allocator, args);
+        var i: usize = 1;
+        while (i + 1 < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--fps")) {
+                if (std.fmt.parseInt(u32, args[i + 1], 10)) |v| {
+                    if (v == 30 or v == 60 or v == 90 or v == 120) stream_fps = v;
+                } else |_| {}
+                i += 1;
+            } else if (std.mem.eql(u8, args[i], "--bitrate")) {
+                if (std.fmt.parseInt(u32, args[i + 1], 10)) |v| {
+                    stream_bitrate_bps = @as(u32, @min(@max(v, 12), 20)) * 1_000_000;
+                } else |_| {}
+                i += 1;
+            }
+        }
+    } else |_| {}
     // DXGI and MF both expect an initialized COM apartment on the calling thread.
     _ = w.CoInitializeEx(null, w.COINIT_MULTITHREADED);
 
@@ -382,10 +458,10 @@ pub fn main() !void {
         return;
     }
 
-    if (std.Thread.spawn(.{}, watcherMain, .{})) |t| {
+    if (std.Thread.spawn(.{}, memoryWatchdog, .{})) |t| {
         t.detach();
     } else |e| {
-        w.logz("Warning: watcher thread spawn failed: {s}\n", .{@errorName(e)});
+        w.logz("Warning: memory watchdog thread spawn failed: {s}\n", .{@errorName(e)});
     }
 
     // Tray icon: switch the host on/off and quit it without killing the process.
@@ -413,13 +489,18 @@ pub fn main() !void {
     var addr: w.SockAddrIn = std.mem.zeroes(w.SockAddrIn);
     addr.sin_family = w.AF_INET;
     addr.sin_addr = 0; // INADDR_ANY
-    addr.sin_port = w.htons(PORT);
+    addr.sin_port = 0; // ephemeral: ask the OS for a free port, then map 27315 -> it
 
     if (w.bind(listen_sock, &addr, @sizeOf(w.SockAddrIn)) != 0) {
-        w.logz("Bind to 0.0.0.0:{d} failed\n", .{PORT});
+        w.logz("Bind to 0.0.0.0:0 failed\n", .{});
         w.sockClose(listen_sock);
         _ = w.WSACleanup();
         return;
+    }
+    var bound_addr: w.SockAddrIn = std.mem.zeroes(w.SockAddrIn);
+    var bound_len: i32 = @sizeOf(w.SockAddrIn);
+    if (w.getsockname(listen_sock, &bound_addr, &bound_len) == 0) {
+        listen_port = w.htons(bound_addr.sin_port);
     }
     if (w.listen(listen_sock, 128) != 0) {
         w.logz("Listen failed\n", .{});
@@ -428,7 +509,13 @@ pub fn main() !void {
         return;
     }
 
-    w.logz("TCP Server listening on 0.0.0.0:{d}\n", .{PORT});
+    w.logz("TCP Server listening on 0.0.0.0:{d} (tablet tcp:27315 -> host tcp:{d})\n", .{ listen_port, listen_port });
+
+    if (std.Thread.spawn(.{}, watcherMain, .{})) |t| {
+        t.detach();
+    } else |e| {
+        w.logz("Warning: watcher thread spawn failed: {s}\n", .{@errorName(e)});
+    }
 
     while (true) {
         serveOnce(listen_sock);

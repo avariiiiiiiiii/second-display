@@ -18,7 +18,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator,
     IMFMediaType, IMFSample, IMFShutdown, IMFTransform, MFCreateDXGIDeviceManager,
     MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFStartup,
-    MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
@@ -154,7 +154,21 @@ impl HevcEncoder {
             .map_err(|e| e.to_string())?;
         }
         if count == 0 || activates.is_null() {
-            return Err("No hardware HEVC encoder MFT found".into());
+            // Fall back to any (software) HEVC encoder if no hardware MFT is present.
+            unsafe {
+                MFTEnumEx(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    MFT_ENUM_FLAG_ALL | MFT_ENUM_FLAG_SORTANDFILTER,
+                    None,
+                    Some(&out_info),
+                    &mut activates,
+                    &mut count,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        if count == 0 || activates.is_null() {
+            return Err("No HEVC encoder MFT found".into());
         }
         let activate = unsafe { (*activates).clone().ok_or("null IMFActivate")? };
         unsafe { CoTaskMemFree(Some(activates as *const core::ffi::c_void)) };

@@ -196,9 +196,14 @@ pub struct Server {
 impl Server {
     pub fn new(port: u16) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("0.0.0.0", port))?;
+        let bound_port = listener.local_addr()?.port();
         // Non-blocking so the accept loop can observe `stop` and exit, releasing the listener.
         listener.set_nonblocking(true)?;
-        Ok(Self { listener, clients: Mutex::new(Vec::new()), port, stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Self { listener, clients: Mutex::new(Vec::new()), port: bound_port, stop: Arc::new(AtomicBool::new(false)) })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     pub fn start(self: &Arc<Self>, capture_w: u32, capture_h: u32) {

@@ -56,6 +56,31 @@ pub extern "kernel32" fn CreatePipe(read: *?*anyopaque, write: *?*anyopaque, sa:
 pub extern "kernel32" fn SetHandleInformation(h: ?*anyopaque, mask: DWORD, flags: DWORD) BOOL;
 pub extern "kernel32" fn ReadFile(h: ?*anyopaque, buf: ?*anyopaque, len: DWORD, read: *DWORD, overlapped: ?*anyopaque) BOOL;
 pub extern "kernel32" fn GetStdHandle(which: DWORD) ?*anyopaque;
+pub extern "kernel32" fn GetCurrentProcess() ?*anyopaque;
+pub extern "kernel32" fn SetPriorityClass(hProcess: ?*anyopaque, dwPriorityClass: DWORD) BOOL;
+pub const HIGH_PRIORITY_CLASS: DWORD = 0x00000080;
+pub const ProcessMemoryCounters = extern struct {
+    cb: DWORD,
+    page_fault_count: DWORD,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+};
+pub extern "psapi" fn GetProcessMemoryInfo(hProcess: ?*anyopaque, counters: *ProcessMemoryCounters, cb: DWORD) BOOL;
+pub extern "shell32" fn IsUserAnAdmin() BOOL;
+pub extern "shell32" fn ShellExecuteA(
+    hwnd: ?*anyopaque,
+    lpOperation: [*:0]const u8,
+    lpFile: [*:0]const u8,
+    lpParameters: ?[*:0]const u8,
+    lpDirectory: ?[*:0]const u8,
+    nShowCmd: i32,
+) ?*anyopaque;
 pub extern "kernel32" fn WriteFile(h: ?*anyopaque, buf: ?*const anyopaque, len: DWORD, written: *DWORD, overlapped: ?*anyopaque) BOOL;
 pub extern "kernel32" fn SetConsoleCtrlHandler(handler: ?*const fn (DWORD) callconv(.C) BOOL, add: BOOL) BOOL;
 
@@ -367,6 +392,7 @@ pub extern "ws2_32" fn WSACleanup() i32;
 pub extern "ws2_32" fn WSAGetLastError() i32;
 pub extern "ws2_32" fn socket(af: i32, type: i32, proto: i32) Socket;
 pub extern "ws2_32" fn bind(s: Socket, addr: *const SockAddrIn, len: i32) i32;
+pub extern "ws2_32" fn getsockname(s: Socket, name: *SockAddrIn, namelen: *i32) i32;
 pub extern "ws2_32" fn listen(s: Socket, backlog: i32) i32;
 pub extern "ws2_32" fn accept(s: Socket, addr: ?*SockAddrIn, len: ?*i32) Socket;
 pub extern "ws2_32" fn recv(s: Socket, buf: [*]u8, len: i32, flags: i32) i32;
@@ -443,6 +469,12 @@ fn openLogFile() void {
     std.fs.cwd().makePath(dir) catch {};
     var path_buf: [600]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "{s}\\SecondDisplay\\host-zig.log", .{base}) catch return;
+    // Keep the previous run's log as host-zig.log.prev, like the Rust hosts do.
+    var prev_buf: [620]u8 = undefined;
+    if (std.fmt.bufPrint(&prev_buf, "{s}\\SecondDisplay\\host-zig.log.prev", .{base})) |prev| {
+        std.fs.deleteFileAbsolute(prev) catch {};
+        std.fs.renameAbsolute(path, prev) catch {};
+    } else |_| {}
     const file = std.fs.createFileAbsolute(path, .{ .truncate = false }) catch return;
     file.seekFromEnd(0) catch {};
     log_file = file;

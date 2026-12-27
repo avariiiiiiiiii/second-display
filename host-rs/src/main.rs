@@ -58,6 +58,10 @@ fn main() {
                 m.y,
                 if m.primary { "  PRIMARY" } else { "" }
             );
+            match dxgi::DxgiCapture::new(&m.device) {
+                Ok(_) => println!("      DxgiCapture OK"),
+                Err(e) => println!("      DxgiCapture FAILED: {e}"),
+            }
         }
         let adb = adb::AdbController::new(get_arg(&args, "--adb"), "com.seconddisplay.client", 27315);
         println!("adb = {}", adb.adb_path());
@@ -76,11 +80,16 @@ fn main() {
         return;
     }
 
+    log::init(&log::default_log_path());
+    std::panic::set_hook(Box::new(|info| {
+        crate::log::log_sync(&format!("PANIC: {info}"));
+    }));
+
     // Single-instance guard first, like the C# host.
     let _single = match single_instance::SingleInstance::acquire() {
         Some(s) => s,
         None => {
-            println!("Another SecondDisplay host is already running.");
+            logline!("Another SecondDisplay host is already running. Exiting.");
             return;
         }
     };
@@ -88,7 +97,6 @@ fn main() {
     // High priority so the async HEVC MFT and the capture loop are not starved on a busy machine.
     unsafe { set_high_priority() };
 
-    log::init(&log::default_log_path());
     logline!("SecondDisplay Host (Rust) v{}", env!("CARGO_PKG_VERSION"));
     start_memory_watchdog();
     logline!("=================================================");
@@ -160,6 +168,7 @@ fn main() {
         t.height,
         Some(t.device.clone()),
         opts,
+        27315,
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -205,8 +214,8 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// Committed bytes of this process, in MB.
-fn commit_mb() -> Option<u64> {
+/// (Committed MB, Working Set MB) of this process.
+fn memory_mb() -> Option<(u64, u64)> {
     use windows::Win32::System::Threading::GetCurrentProcess;
     let mut c = ProcessMemoryCounters {
         cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
@@ -224,7 +233,7 @@ fn commit_mb() -> Option<u64> {
     if ok == 0 {
         None
     } else {
-        Some((c.pagefile_usage as u64) / (1024 * 1024))
+        Some(((c.pagefile_usage as u64) / (1024 * 1024), (c.working_set_size as u64) / (1024 * 1024)))
     }
 }
 
@@ -268,6 +277,7 @@ fn live_mb() -> u64 {
 /// down with it. Until that leak is fixed, watch our own commit and exit so the scheduled task
 /// restarts us with a clean process: a brief reconnect beats an unusable desktop.
 const COMMIT_LIMIT_MB: u64 = 8000;
+const WORKING_SET_LIMIT_MB: u64 = 300;
 
 fn start_memory_watchdog() {
     let mut ticks = 0u32;
@@ -276,16 +286,16 @@ fn start_memory_watchdog() {
         .spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(10));
             ticks += 1;
-            let Some(mb) = commit_mb() else { continue };
+            let Some((mb, ws)) = memory_mb() else { continue };
             // Every minute: commit vs live Rust heap. If commit climbs while the heap stays flat, the
             // growth is outside our allocator (Media Foundation / D3D11 / the driver).
             if ticks % 6 == 0 {
-                logline!("[mem] commit {mb} MB, rust heap {} MB", live_mb());
+                logline!("[mem] commit {mb} MB, working set {ws} MB, rust heap {} MB", live_mb());
             }
-            if mb > COMMIT_LIMIT_MB {
+            if mb > COMMIT_LIMIT_MB || ws > WORKING_SET_LIMIT_MB {
                 // Straight to the file: the normal logger is asynchronous and would drop this.
                 log::log_sync(&format!(
-                    "Host commit hit {mb} MB (limit {COMMIT_LIMIT_MB} MB), rust heap {} MB - exiting so the task restarts us clean",
+                    "Host memory limit exceeded (commit {mb} MB / {COMMIT_LIMIT_MB} MB, working set {ws} MB / {WORKING_SET_LIMIT_MB} MB), rust heap {} MB - exiting so the task restarts us clean",
                     live_mb()
                 ));
                 // Non-zero on purpose: the scheduled task is configured to restart the host on

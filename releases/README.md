@@ -8,7 +8,7 @@
 
 | Файл / Папка | Что это |
 |---|---|
-| `SecondDisplay-Native-Rust-Setup-0.1.5.exe` | Единый мультиязычный установщик хоста на **Native Rust (0 зависимостей)** |
+| `SecondDisplay-Native-Rust-Setup-1.0.0.exe` | Единый мультиязычный установщик хоста на **Native Rust (0 зависимостей)** |
 | `SecondDisplay-CSharp-Setup-1.0.0.exe` | Единый мультиязычный установщик хоста на **C# (.NET 8)** |
 | `SecondDisplay-HolyC-Setup-1.0.0.exe`  | Единый мультиязычный установщик хоста на **HolyC** |
 | `SecondDisplay-Asm-Setup-1.0.0.exe`    | Единый мультиязычный установщик хоста на **чистом Assembly (x64)** |
@@ -29,7 +29,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target CS
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target HolyC
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Asm
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Rust
-powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Native-Rust -Version 0.1.5
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Native-Rust -Version 1.0.0
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig
 
 # Только перепаковать без пересборки хоста:
@@ -65,6 +65,26 @@ gh release create v0.1 `
 ```
 
 ## Журнал релизов
+
+### v1.0.0 — 2026-12-27
+
+Первый публичный релиз установщиков всех **6 движков хоста** (Asm, C#, HolyC, Rust, Native Rust, Zig)
+и Android-клиента. В GitHub Release прикреплены все шесть установщиков `.exe`, `app-debug.apk` и
+`SHA256SUMS`.
+
+Ключевое в этой версии:
+- установщик **Zig** добавлен в общий конвейер (6/6), хост Zig переведён на GUI-подсистему, пишет
+  лог `host-zig.log` с ротацией `.prev`, трей с `WS_POPUP`;
+- parity-фиксы: `OpenDesktopA`/`SetThreadDesktop` во всех шести; программный HEVC-фоллбэк во всех
+  шести; `--fps 30/60/90/120` и `--bitrate 12..20` (C#/Rust/Zig); эфемерный listen-порт +
+  `adb reverse` во всех шести; старт adb без `kill-server`; UAC-`requireAdministrator`/RunAs
+  во всех шести; memory watchdog (commit 8 ГБ + Working Set 300 МБ) во всех шести; `WS_POPUP` и
+  остановка клиента из трея во всех шести; синглтон-мьютекс в asm; PING 2 с и stall-watchdog в asm;
+  ротация логов `.prev` во всех шести; очистка логов при деинсталляции (`-PurgeLogs`);
+- Android-клиент собран для **4 ABI** (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), жёстко
+  прописанный путь к NDK убран из `client-rs`;
+- CI (GitHub Actions, windows-latest): тесты, сборка 6 хостов + APK + 6 установщиков.
+
 
 ### 2026-12-27 — установщик Zig добавлен в общий конвейер
 

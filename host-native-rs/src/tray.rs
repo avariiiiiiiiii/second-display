@@ -135,7 +135,9 @@ fn message_loop() {
             0,
             WINDOW_CLASS.as_ptr(),
             title.as_ptr(),
-            0,
+            // WS_POPUP: a hidden window without it cannot take the foreground, and the
+            // popup menu of the tray closes right after it opens.
+            0x80000000,
             0,
             0,
             0,

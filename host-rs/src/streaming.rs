@@ -33,9 +33,14 @@ impl StreamingSession {
         cap_h: i32,
         capture_device: Option<String>,
         opts: Options,
+        listen_port: u16,
     ) -> std::io::Result<Self> {
-        let server = Arc::new(Server::new(27315)?);
+        let server = Arc::new(Server::new(listen_port)?);
         Ok(Self { origin_x, origin_y, cap_w, cap_h, capture_device, opts, server })
+    }
+
+    pub fn listen_port(&self) -> u16 {
+        self.server.port()
     }
 
     pub fn has_clients(&self) -> bool {
@@ -195,7 +200,7 @@ impl StreamingSession {
                     bytes2.fetch_add(data.len() as u64, Ordering::Relaxed);
                     server.broadcast_frame(pts, key, data);
                 });
-                match HevcEncoder::new(enc_w, enc_h, target_fps, 12_000_000, d3d, cb) {
+                match HevcEncoder::new(enc_w, enc_h, target_fps, self.opts.bitrate_mbps * 1_000_000, d3d, cb) {
                     Ok(e) => {
                         awaiting_output.store(false, Ordering::Relaxed);
                         last_submit = Instant::now();

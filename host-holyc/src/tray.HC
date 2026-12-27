@@ -155,7 +155,9 @@ static DWORD WINAPI TrayThreadProc(LPVOID lpParam)
     wc.lpszClassName = TRAY_WNDCLASS_NAME;
     RegisterClassExW(&wc);
 
-    HWND hwnd = CreateWindowExW(0, TRAY_WNDCLASS_NAME, L"SecondDisplay", 0,
+    // WS_POPUP: a hidden window without it cannot take the foreground, and the
+    // popup menu of the tray closes right after it opens.
+    HWND hwnd = CreateWindowExW(0, TRAY_WNDCLASS_NAME, L"SecondDisplay", 0x80000000,
                                 0, 0, 0, 0, NULL, NULL, inst, NULL);
     if (!hwnd) {
         "Tray: cannot create the tray window\n";

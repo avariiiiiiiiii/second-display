@@ -329,15 +329,15 @@ public sealed class AdbController
         }
     }
 
-    public void SetupReverse(string serial)
+    public void SetupReverse(string serial, int hostPort = 27315)
     {
         try
         {
-            AdbLink.TransportExec(serial, $"reverse:forward:tcp:{_port};tcp:{_port}", DefaultAdbTimeoutMs, 64);
+            AdbLink.TransportExec(serial, $"reverse:forward:tcp:{_port};tcp:{hostPort}", DefaultAdbTimeoutMs, 64);
             return;
         }
         catch { /* fall through to adb.exe */ }
-        var (exitCode, _, stderr) = RunAdb("-s", serial, "reverse", $"tcp:{_port}", $"tcp:{_port}");
+        var (exitCode, _, stderr) = RunAdb("-s", serial, "reverse", $"tcp:{_port}", $"tcp:{hostPort}");
         if (exitCode != 0)
         {
             throw new InvalidOperationException($"SetupReverse failed for {serial}: {stderr}");

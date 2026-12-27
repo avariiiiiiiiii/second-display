@@ -43,9 +43,19 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 ru.UninstallProgram=Удалить {#MyAppName}
 en.UninstallProgram=Uninstall {#MyAppName}
+ru.AutostartTask=Запускать SecondDisplay (Native Rust) при входе в систему (нужны права администратора)
+ru.AutostartGroup=Автозапуск:
+ru.RunNow=Запустить SecondDisplay (Native Rust) сейчас
+en.AutostartTask=Start SecondDisplay (Native Rust) automatically at logon (requires administrator privileges)
+en.AutostartGroup=Autostart:
+en.RunNow=Start SecondDisplay (Native Rust) now
 
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительно:"; Flags: unchecked
+Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:AutostartGroup}"; Flags: checkedonce
+
+[Run]
+Filename: "{app}\{#HostExeName}"; Parameters: "--auto"; Description: "{cm:RunNow}"; Flags: postinstall nowait skipifsilent
 
 [Files]
 Source: "{#SourceDir}\host\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -59,7 +69,7 @@ Name: "{group}\{cm:UninstallProgram}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#HostExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -ExeName ""{#HostExeName}"" -TaskName ""{#TaskName}"" -UnregisterTask"; Flags: runhidden waituntilterminated; RunOnceId: "UnregNativeTask"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\seconddisplay-setup.ps1"" -AppDir ""{app}"" -ExeName ""{#HostExeName}"" -TaskName ""{#TaskName}"" -UnregisterTask -PurgeLogs"; Flags: runhidden waituntilterminated; RunOnceId: "UnregNativeTask"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\platform-tools"
@@ -87,9 +97,12 @@ begin
       exit;
     end;
 
-    // Always register Native Rust at logon and push the bundled Android client APK (with ADB Guard).
+    // Register Native Rust at logon (unless the user unchecked it) and push the bundled Android client APK (with ADB Guard).
     Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\seconddisplay-setup.ps1') +
-              '" -AppDir "' + ExpandConstant('{app}') + '" -ExeName "{#HostExeName}" -TaskName "{#TaskName}" -RegisterTask -PushApk';
+              '" -AppDir "' + ExpandConstant('{app}') + '" -ExeName "{#HostExeName}" -TaskName "{#TaskName}"';
+    if WizardIsTaskSelected('autostart') then
+      Params := Params + ' -RegisterTask';
+    Params := Params + ' -PushApk';
     if Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       if ResultCode = 2 then

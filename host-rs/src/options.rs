@@ -11,6 +11,8 @@ pub struct Options {
     pub force_gdi: bool,
     pub force_cpu: bool,
     pub force_gpu: bool,
+    /// --bitrate <mbps> (12..20, default 12).
+    pub bitrate_mbps: u32,
     /// `--encode-width` (0 = same as capture).
     pub requested_enc_w: u32,
     /// `--encode-height` (0 = derive from width & capture aspect).
@@ -27,6 +29,7 @@ impl Default for Options {
             force_gdi: false,
             force_cpu: false,
             force_gpu: false,
+            bitrate_mbps: 12,
             requested_enc_w: 0,
             requested_enc_h: 0,
             verbose_input: false,
@@ -53,6 +56,10 @@ impl Options {
         o.force_gdi = has_flag(args, "--gdi");
         o.force_cpu = has_flag(args, "--cpu");
         o.force_gpu = has_flag(args, "--gpu");
+        o.bitrate_mbps = get_arg(args, "--bitrate")
+            .and_then(|v| v.parse().ok())
+            .map(|v: u32| v.clamp(12, 20))
+            .unwrap_or(12);
         o.requested_enc_w = get_arg(args, "--encode-width")
             .and_then(|v| v.parse().ok())
             .filter(|&v: &u32| v > 0)

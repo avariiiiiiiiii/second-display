@@ -58,8 +58,32 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn OpenDesktopA(
+        lpszDesktop: *const u8,
+        dwFlags: u32,
+        fInherit: i32,
+        dwDesiredAccess: u32,
+    ) -> *mut std::ffi::c_void;
+    fn SetThreadDesktop(hDesktop: *mut std::ffi::c_void) -> i32;
+}
+
 impl DxgiCapture {
     pub fn new(target_device: &str) -> Result<Self, String> {
+        // Bind the capture thread to the interactive desktop so DXGI Desktop Duplication works
+        // when the host is started by the Task Scheduler in the background.
+        unsafe {
+            let desk = OpenDesktopA(
+                b"Default\0".as_ptr(),
+                0,
+                0,
+                0x0001 | 0x0080 | 0x0100, // READOBJECTS | WRITEOBJECTS | SWITCHDESKTOP
+            );
+            if !desk.is_null() {
+                let _ = SetThreadDesktop(desk);
+            }
+        }
         unsafe {
             let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory1 =
                 CreateDXGIFactory1().map_err(|e| e.to_string())?;

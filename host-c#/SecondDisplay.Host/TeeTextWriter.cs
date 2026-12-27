@@ -132,11 +132,9 @@ public sealed class TeeTextWriter : TextWriter
 
         try
         {
-            var fi = new FileInfo(logPath);
-            if (fi.Exists && fi.Length > 10 * 1024 * 1024)
-            {
-                using (new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { }
-            }
+            // Keep the previous run's log as <name>.prev, like the Rust hosts do.
+            if (File.Exists(logPath))
+                File.Move(logPath, logPath + ".prev", overwrite: true);
         }
         catch { }
 

@@ -107,8 +107,12 @@ if ((-not (Test-Path $rustExe)) -and (-not $SkipHostBuild)) {
     & cargo build --release --manifest-path (Join-Path $root 'host-rs\Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw "Rust host build failed ($LASTEXITCODE)" }
     $manifestXml = Join-Path $root 'host-c#\SecondDisplay.Host\app.manifest'
-    $mt = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\mt.exe'
-    if (Test-Path $mt) {
+    $mt = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        ForEach-Object { Join-Path $_.FullName 'x64\mt.exe' } |
+        Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+    if ($mt) {
         & $mt -manifest $manifestXml "-outputresource:${rustExe};#1"
     }
 }
@@ -116,7 +120,9 @@ if ((-not (Test-Path $rustExe)) -and (-not $SkipHostBuild)) {
 $nativeRustExe = Join-Path $root 'host-native-rs\target\release\seconddisplay-host-native.exe'
 if ((-not (Test-Path $nativeRustExe)) -and (-not $SkipHostBuild)) {
     Write-Host "Building Native Rust Host..." -ForegroundColor Yellow
-    & cargo build --release --manifest-path (Join-Path $root 'host-native-rs\Cargo.toml')
+    # Run from the crate directory so its .cargo/config.toml (requireAdministrator manifest) applies.
+    Push-Location (Join-Path $root 'host-native-rs')
+    try { & cargo build --release } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw "Native Rust host build failed ($LASTEXITCODE)" }
 }
 

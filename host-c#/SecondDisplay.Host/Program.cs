@@ -79,6 +79,7 @@ if (!isManual)
     var orchestrator = new Orchestrator(autoOpts, adb, vdd);
     var power = new PowerState();
     orchestrator.SetEnabled(power.IsEnabled);
+    MemoryWatchdog.Start(autoCts.Token);
 
     // Tray icon: switch the host on/off and quit it without killing the process.
     using var tray = new TrayIcon(power, enabled => orchestrator.SetEnabled(enabled), () => autoCts.Cancel());
@@ -169,4 +170,66 @@ static class DpiHelper
 
     [DllImport("user32.dll")]
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+}
+
+/// <summary>
+/// Commit / Working Set watchdog (mirrors host-rs / host-native-rs): logs memory once a minute
+/// and exits with code 1 when commit exceeds 8 GB or the Working Set exceeds 300 MB so the
+/// scheduled task restarts the host clean.
+/// </summary>
+static class MemoryWatchdog
+{
+    private const ulong CommitLimitMb = 8000;
+    private const ulong WorkingSetLimitMb = 300;
+
+    public static void Start(CancellationToken ct)
+    {
+        Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try { await Task.Delay(60_000, ct); } catch { return; }
+                if (!TryGetMemory(out ulong commitMb, out ulong wsMb)) continue;
+                Console.WriteLine($"[mem] commit {commitMb} MB, working set {wsMb} MB");
+                if (commitMb > CommitLimitMb || wsMb > WorkingSetLimitMb)
+                {
+                    Console.WriteLine($"Host memory limit exceeded (commit {commitMb} MB, working set {wsMb} MB) — exiting so the task restarts us clean");
+                    Console.Out.Flush();
+                    Environment.Exit(1);
+                }
+            }
+        });
+    }
+
+    private static bool TryGetMemory(out ulong commitMb, out ulong wsMb)
+    {
+        commitMb = wsMb = 0;
+        try
+        {
+            var c = new ProcessMemoryCounters { cb = (uint)Marshal.SizeOf<ProcessMemoryCounters>() };
+            if (!GetProcessMemoryInfo(Process.GetCurrentProcess().Handle, ref c, c.cb)) return false;
+            commitMb = (ulong)c.PagefileUsage / (1024 * 1024);
+            wsMb = (ulong)c.WorkingSetSize / (1024 * 1024);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessMemoryCounters
+    {
+        public uint cb;
+        public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize;
+        public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
+        public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
+        public UIntPtr QuotaNonPagedPoolUsage;
+        public UIntPtr PagefileUsage;
+        public UIntPtr PeakPagefileUsage;
+    }
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool GetProcessMemoryInfo(IntPtr hProcess, ref ProcessMemoryCounters counters, uint cb);
 }

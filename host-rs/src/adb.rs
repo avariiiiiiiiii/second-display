@@ -178,13 +178,14 @@ impl AdbController {
         r.code == 0 && r.stdout.contains(&format!("package:{}", self.package))
     }
 
-    pub fn setup_reverse(&self, serial: &str) -> Result<(), String> {
-        let local = format!("reverse:forward:tcp:{0};tcp:{0}", self.port);
+    pub fn setup_reverse(&self, serial: &str, host_port: u16) -> Result<(), String> {
+        let local = format!("reverse:forward:tcp:{};tcp:{host_port}", self.port);
         if adblink::transport_exec(serial, &local, DEFAULT_TIMEOUT_MS, 64).is_ok() {
             return Ok(());
         }
-        let port = format!("tcp:{}", self.port);
-        let r = self.run_adb(&["-s", serial, "reverse", &port, &port]);
+        let device_port = format!("tcp:{}", self.port);
+        let host_port_t = format!("tcp:{host_port}");
+        let r = self.run_adb(&["-s", serial, "reverse", &device_port, &host_port_t]);
         if r.code != 0 {
             return Err(format!("SetupReverse failed for {serial}: {}", r.stderr));
         }
@@ -231,15 +232,10 @@ impl AdbController {
 
     /// Awake + unlocked (USB mode is NOT required - the tablet often stays in "adb only").
     pub fn get_device_readiness(&self, serial: &str) -> DeviceReadiness {
-        // Window policy provides keyguard state on builds without the statusbar command.
-        let script = "w=$(dumpsys power 2>/dev/null|grep -m1 '^[[:space:]]*mWakefulness='); \
-                      case \"$w\" in *=Awake);;*=Asleep|*=Dozing|*=Dreaming) echo SCREEN_OFF;exit;;*) exit 0;;esac; \
-                      p=$(dumpsys window policy 2>/dev/null); \
-                      g(){ printf '%s\\n' \"$p\"|grep -Eq \"^[[:space:]]*$1$\"; }; \
-                      k='(showing|mIsShowing)='; \
-                      if g 'screenState=SCREEN_STATE_(OFF|TURNING_.*)'; then echo SCREEN_OFF; \
-                      elif g \"${k}true\"; then echo LOCKED; \
-                      elif g \"${k}false\" && { ! g 'screenState=.*' || g 'screenState=SCREEN_STATE_ON'; }; then printf READY; fi";
+        // Read the window policy because OEM builds may omit the statusbar keyguard command.
+        let script = "dumpsys power 2>/dev/null | grep -m1 '^[[:space:]]*mWakefulness='; \
+                      dumpsys window policy 2>/dev/null | grep -E '^[[:space:]]*(showing|mIsShowing|screenState)='; \
+                      true";
         if let Ok(out) = adblink::transport_exec(serial, &format!("shell:{script}"), SHELL_TIMEOUT_MS, 1024) {
             return DeviceReadiness::parse(&String::from_utf8_lossy(&out));
         }

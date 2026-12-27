@@ -28,7 +28,7 @@ try {
         -O ReleaseFast `
         --subsystem windows `
         -femit-bin="$bin" `
-        -lkernel32 -luser32 -lgdi32 -lole32 -lws2_32 -lshell32 -ladvapi32
+        -lkernel32 -luser32 -lgdi32 -lole32 -lws2_32 -lshell32 -ladvapi32 -lpsapi
     if ($LASTEXITCODE -ne 0) { throw "zig build-exe failed: $LASTEXITCODE" }
 
     $size = (Get-Item $bin).Length

@@ -53,8 +53,17 @@ public sealed class DxgiCapture : IDisposable
     public int CursorH => _curH;
     public bool CursorShapeDirty;             // set when a new cursor shape is decoded; consumer clears
 
+    [DllImport("user32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr OpenDesktopA(string lpszDesktop, uint dwFlags, bool fInherit, uint dwDesiredAccess);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr hDesktop);
+
     public DxgiCapture(string targetDeviceName)
     {
+        // Bind the capture thread to the interactive desktop so DXGI Desktop Duplication works
+        // when the host is started by the Task Scheduler in the background.
+        var desk = OpenDesktopA("Default", 0, false, 0x0001 | 0x0080 | 0x0100);
+        if (desk != IntPtr.Zero) SetThreadDesktop(desk);
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
 
         IDXGIAdapter1? chosenAdapter = null;

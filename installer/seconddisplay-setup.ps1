@@ -1,4 +1,4 @@
-﻿<#
+<#
   SecondDisplay post-install helper (run elevated by the installer / uninstaller).
 
   Responsibilities:
@@ -21,7 +21,8 @@ param(
     [string]$TaskName = 'SecondDisplayHost',
     [switch]$RegisterTask,
     [switch]$UnregisterTask,
-    [switch]$PushApk
+    [switch]$PushApk,
+    [switch]$PurgeLogs
 )
 
 $ErrorActionPreference = 'Continue'
@@ -175,8 +176,22 @@ function Push-ClientApk {
     return $rc
 }
 
+function Remove-SecondDisplayLogs {
+    $dir = Join-Path $env:LOCALAPPDATA 'SecondDisplay'
+    if (-not (Test-Path $dir)) { return }
+    $removed = 0
+    foreach ($f in (Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue)) {
+        if ($f.Name -like '*.log' -or $f.Name -like '*.log.prev*') {
+            Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue
+            $removed++
+        }
+    }
+    Log "removed $removed log file(s) from $dir"
+}
+
 $rc = 0
 if ($UnregisterTask) { Unregister-HostTask | Out-Null }
+if ($PurgeLogs)      { Remove-SecondDisplayLogs }
 if ($RegisterTask)   { $t = Register-HostTask; if ($t -ne 0) { $rc = 1 } }
 if ($PushApk)        { $p = Push-ClientApk;  if ($p -ne 0) { $rc = $p } }
 

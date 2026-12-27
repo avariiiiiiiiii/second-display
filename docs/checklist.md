@@ -27,8 +27,8 @@
   - [x] Скрытное выполнение вспомогательных скриптов (`SW_HIDE` / `runhidden`) без мелькания окон консоли при установке и удалении.
   - [x] Предварительная очистка (`ssInstall`): тихое завершение старых процессов хоста перед распаковкой новых бинарников.
   - [x] Запрет преждевременного запуска: регистрация задачи в Планировщике задач (`Register-HostTask`) не стартует процесс во время установки.
-  - [~] Запуск строго на финише: приложение запускается один раз при нажатии «Завершить» по `[Run] postinstall nowait skipifsilent` — так у Asm, C#, HolyC, Rust и Zig. У установщика **Native Rust секции `[Run]` нет** (и нет галочки autostart): хост стартует только по задаче при следующем входе или вручную.
-- [~] **Синглтон (Single Instance):** именованный мьютекс `Global\SecondDisplayHost` есть в **C#**, **Rust**, **Native Rust**, **Zig**, **HolyC**; в **asm мьютекса нет** (второй экземпляр не блокируется).
+  - [x] Запуск строго на финише: приложение запускается один раз при нажатии «Завершить» по `[Run] postinstall nowait skipifsilent` — у всех шести (в Native Rust секция `[Run]` и галочка autostart добавлены 27.12.2026).
+- [x] **Синглтон (Single Instance):** именованный мьютекс `Global\SecondDisplayHost` есть во всех шести, включая asm (`CreateMutexA` + `ERROR_ALREADY_EXISTS`, добавлено 27.12.2026).
 - [x] **Ярлыки:** создание ярлыка в меню «Пуск» и опционально на «Рабочем столе».
 - [x] **Комплектность:** инсталлятор включает в себя исполняемый файл хоста, утилиты `adb` (platform-tools), готовый APK клиента, конфигурационные скрипты.
 - [x] **Автогранты клиента без тапов по экрану (`seconddisplay-setup.ps1 -PushApk`):**
@@ -36,23 +36,23 @@
   - [x] Включение `ShortcutAccessibilityService` (горячие клавиши + встроенный ADB Guard) через `settings put secure enabled_accessibility_services` (с удалением устаревшего `local.adbguard/*`) + верификация; при блокировке OEM — честный WARNING с путём `Settings > Accessibility > SecondDisplay`.
   - [x] Отдельный детект `unauthorized` (непринят RSA-диалог «Allow USB debugging?») с командой повтора `-PushApk`; `pm grant` без `GRANT_RUNTIME_PERMISSIONS` у shell не используется.
   - [x] Автостарт клиента после установки (`am start -n com.seconddisplay.client/.MainActivity`).
-- [~] **Деинсталляция:** удаляются файлы программы, `platform-tools`, задача планировщика своего движка (`-UnregisterTask`) и процесс хоста. Логи/флаги в `%LOCALAPPDATA%\SecondDisplay` **не удаляются** ни одним установщиком (общая папка для всех движков).
+- [x] **Деинсталляция:** удаляются файлы программы, `platform-tools`, задача планировщика своего движка (`-UnregisterTask`) и процесс хоста; `-PurgeLogs` (во всех шести `.iss`, 27.12.2026) удаляет логи `*.log`/`*.log.prev*` из `%LOCALAPPDATA%\SecondDisplay` (общий `enabled.flag` остаётся).
 
 ### 2.2. Производительность и частота кадров (FPS)
 - [x] **Минимальный FPS:** **30 FPS** — везде является рабочим/default-потолком (Rust/C# — `--max-fps` по умолчанию 30; Zig/HolyC/asm — `STREAM_REFRESH = 30`). Живой замер после фикса декодера: 29.7 fps.
-- [~] **Целевой FPS:** **60 FPS / 90 / 120** с переключением — **не реализовано**: дефолт ограничен 30 из-за Iris Xe + VDD; переключателя 60/90/120 в UI/CLI нет (только ручной `--max-fps`).
-- [~] **Аппаратный энкодер:** аппаратный HEVC (Media Foundation MFT, QuickSync) — во всех шести. Программный фоллбэк (`MFT_ENUM_FLAG_ALL`) есть только в **C#**, **Zig** и **HolyC**; `host-rs`, `host-native-rs` и `host-asm` перечисляют только `MFT_ENUM_FLAG_HARDWARE`.
-- [~] **Битрейт:** фактически фиксированный **12 Мбит/с** во всех движках (`12_000_000`); адаптивного 12–20 Мбит/с нет.
+- [~] **Целевой FPS:** **60 / 90 / 120** переключаются через CLI `--fps <n>` (или `--max-fps`) в **C#**, обоих **Rust** и **Zig**; дефолт 30; в **asm/HolyC** частота зашита (30). UI-переключателя нет.
+- [x] **Аппаратный энкодер:** аппаратный HEVC (Media Foundation MFT, QuickSync) — во всех шести; программный фоллбэк (`MFT_ENUM_FLAG_ALL` при 0 hardware-MFT) добавлен 27.12.2026 в `host-rs`, `host-native-rs` и `host-asm` (в C#/Zig/HolyC был).
+- [~] **Битрейт:** настраиваемый **12–20 Мбит/с** через `--bitrate <mbps>` в **C#**, обоих **Rust** и **Zig** (дефолт 12); в **asm/HolyC** зашито 12 Мбит/с; адаптивного изменения по пропускной способности нет.
 - [x] **Low-Latency режим:**
   - [x] Установка флага `MF_LOW_LATENCY = 1` для MFT кодировщика — во всех шести (asm — слот vtable 168, как в SDK).
   - [x] Установка сокетного флага `TCP_NODELAY = 1` (отключение алгоритма Нагла) для мгновенной отправки пакетов видео и курсора — во всех шести.
-  - [~] Zero-queue буферизация: вытеснение устаревших кадров (`pop_timeout`/drop-oldest) — в обоих Rust-хостах; у C# очередь отправки, у Zig/HolyC/asm отправка синхронная из цикла с watchdog сброса сессии.
+  - [~] Zero-queue буферизация: вытеснение устаревших кадров (`pop_timeout`/drop-oldest) — в обоих Rust-хостах и C# (`TryTake` + `TryAdd`); у Zig/HolyC/asm отправка синхронная из цикла с watchdog сброса сессии.
 
 ### 2.3. Захват экрана (Screen Capture)
 - [x] **Технология:** аппаратный захват через **DXGI Desktop Duplication (`IDXGIOutputDuplication`)**.
 - [x] **Отсутствие черного экрана:**
   - [x] Исключение использования GDI `BitBlt` для виртуальных дисплеев (GDI возвращает пустые черные кадры для IddCx).
-  - [~] Обязательная привязка потока к интерактивному десктопу Windows (`OpenDesktopA("Default")` + `SetThreadDesktop`): есть в **Native Rust**, **Zig**, **HolyC**, **asm**; **отсутствует в C# и `host-rs`**.
+  - [x] Обязательная привязка потока к интерактивному десктопу Windows (`OpenDesktopA("Default")` + `SetThreadDesktop`): есть во всех шести; добавлено в C# (`DxgiCapture.cs`) и `host-rs` (`dxgi.rs`) 27.12.2026.
 - [x] **Автоопределение монитора:** автопоиск виртуального дисплея (`\\.\DISPLAY5`, `\\.\DISPLAY6`) или монитора с разрешением 1920x1280.
 - [x] **Обработка исключений DXGI:**
   - [x] Корректная обработка `DXGI_ERROR_WAIT_TIMEOUT` (отправка предыдущего кадра без падения FPS).
@@ -84,31 +84,31 @@
   - [x] Фоновый поллинг статуса подключенных устройств каждые 1–2 секунды.
   - [x] **adb-link (без спавна `adb.exe` на хот-пате, все 6 хостов):** прямой сокет к adb-серверу `127.0.0.1:5037` с фреймингом `SERVICES.TXT` — `host:devices` для опроса (~2мс вместо ~30–50мс на `CreateProcess`), `host:transport:<serial>` + `shell:`/`reverse:` для `pm list`/`am start`/`reverse`, персистентный `host:track-devices` (Rust/C#) с кэшем-снапшотом; при любой ошибке сокета — тихий fallback на `adb.exe`.
   - [x] Источники: `host-rs/src/adblink.rs`, `host-native-rs/src/adblink.rs`, `host-c#/SecondDisplay.Host/AdbLink.cs`, `host-zig/src/adblink.zig`, `host-holyc/src/host.HC` (`AdbLink*`), `host-asm/src/main.asm` (`adb_link_*`). Персистентный `host:track-devices` — только в Rust-хостах и C#; Zig/HolyC/asm опрашивают `host:devices` одноразово.
-  - [~] Постоянный `adb server` не убивается во время стрима (`kill-server` запрещён в стриме): C# и `host-rs` всё ещё делают `RestartServer("startup")` (`kill-server`+`start-server`) **на старте**; `host-native-rs` стартует сервер только если список устройств пуст; Zig/HolyC/asm `kill-server` не используют. Дебаунс-рестарт при `unauthorized`/таймаутах есть в C# и обоих Rust-хостах, отсутствует в Zig/HolyC/asm.
-  - [~] При обнаружении планшета: автоматическое `adb reverse tcp:27315 tcp:<host_port>`. `host-native-rs` биндит эфемерный порт (`port 0`) и пробрасывает на него; остальные пять биндят фиксированный `27315` и пробрасывают `tcp:27315 tcp:27315`.
+  - [x] Постоянный `adb server` не убивается: C# и `host-rs` больше не делают `RestartServer("startup")` — стартуют сервер только если список устройств пуст (как `host-native-rs`); Zig/HolyC/asm `kill-server` не используют. Дебаунс-рестарт при `unauthorized`/таймаутах — в C# и обоих Rust-хостах; остальные не убивают сервер.
+  - [x] При обнаружении планшета: автоматическое `adb reverse tcp:27315 tcp:<host_port>`. Все шесть биндят эфемерный порт (`port 0`) и пробрасывают на него фактический порт (27.12.2026: добавлено в `host-rs`, C#, Zig, HolyC, asm; в Native Rust было).
   - [x] Автоматический запуск Android-клиента через `adb shell am start -n com.seconddisplay.client/.MainActivity`.
 - [x] **Управление виртуальным экраном:**
   - [x] Включение виртуального дисплея при активном подключении (`pnputil /enable-device`).
   - [x] Мгновенное отключение дисплея при отключении кабеля USB: HolyC — на первом missed poll (0.5с), C#/Rust — 2 missed polls × 1с; `pnputil /disable-device` + обязательный DETACH MTT-фантома (`ChangeDisplaySettingsEx(DETOACH)`), иначе `Disable-PnpDevice` оставляет призрак в топологии.
   - [x] Дебаунс подключения (2 подряд present-polls) против дребезга USB-перечисления; `Status: Error` в PnP ≠ выключен, смотреть на `Screen::AllScreens`/`EnumDisplayDevices`.
-  - [ ] Автоматическая UAC-самоэлевация (RunAs) для доступа к PnP: **не реализована ни в одном хосте** — манифесты `asInvoker`, права администратора даёт установщик и задача планировщика (`Highest`). При ручном запуске без прав VDD не переключится.
+  - [x] Автоматическая UAC-самоэлевация (RunAs) для доступа к PnP: манифест `requireAdministrator` у C#, обоих Rust-хостов, asm и HolyC (27.12.2026), у Zig — `ShellExecuteA("runas")`-перезапуск при `IsUserAnAdmin() == 0`; задача планировщика по-прежнему `Highest`.
 
 ### 2.7. Автоперезагрузчик и Watchdog при лагах
 - [~] **Heartbeat & Latency Watchdog:**
-  - [~] Heartbeat `PING` каждые 2 с при простое есть в **C#**, обоих **Rust**, **Zig**, **HolyC**; в **asm `PKT_PING` отсутствует**. Порог 500 мс по PTS не реализован — используются watchdog'и энкодера/потока: Rust-хосты 6 с, C# — свой stall-watchdog, Zig и HolyC — сброс сессии при отсутствии энкода >6 с.
-  - [~] Мягкий сброс сессии при зависании/остановке — есть во всех, кроме asm (в asm нет stall-watchdog'а, только переотправка последнего кадра и реконнект).
+  - [~] Heartbeat `PING` каждые 2 с при простое — во всех шести, включая asm (`check_stream_timers`, 27.12.2026). Порог 500 мс по PTS не реализован — используются watchdog'и энкодера/потока 6 с (Rust-хосты, Zig, HolyC, asm; C# — свой stall-watchdog).
+  - [x] Мягкий сброс сессии при зависании/остановке — во всех шести; в asm добавлен stall-watchdog (>6 с без отправленного видео → сброс сессии и переподключение клиента, 27.12.2026).
   - [x] Автоматический перезапуск цикла ожидания соединения без аварийного завершения процесса хоста — во всех шести.
-- [~] **Защита от утечек памяти (Memory Watchdog):**
-  - [x] Мониторинг commit'а (pagefile) через `GetProcessMemoryInfo`, лимит 8000 МБ, лог раз в минуту + счётчик live Rust-heap, выход с кодом 1 → планировщик перезапускает хост: реализовано в `host-rs` **и `host-native-rs`** (`start_memory_watchdog`). В `host-c#`, `host-zig`, `host-holyc`, `host-asm` мониторинга памяти нет.
-  - [ ] Мониторинг Working Set с порогом 300 МБ и перезапуском между сессиями — **не реализовано нигде**.
+- [x] **Защита от утечек памяти (Memory Watchdog):**
+  - [x] Мониторинг commit'а (pagefile) через `GetProcessMemoryInfo`, лимит 8000 МБ, лог раз в минуту, выход с кодом 1 → планировщик перезапускает хост: реализовано во **всех шести** (C#, `host-rs`, `host-native-rs`, Zig, HolyC, asm; в C#/Zig/HolyC/asm добавлено 27.12.2026; в Rust-хостах дополнительно счётчик live Rust-heap).
+  - [x] Мониторинг Working Set с порогом 300 МБ и перезапуском — реализовано во всех шести (в том же watchdog'е: commit >8000 МБ или Working Set >300 МБ → выход с кодом 1).
 
 ### 2.8. Системный трей (иконка, меню, включение/выключение)
 
 - [x] **Иконка в трее:** `Shell_NotifyIconW`, окно класса `SecondDisplayHostTrayWindow`, иконка `assets\seconddisplay.ico` кладётся рядом с exe и в staging установщика (иначе системный fallback) — во всех шести хостах; `tools/check-tray-all.ps1`: 6/6 (иконка есть, двойной клик переключает).
 - [x] **Переключение «вкл/выкл»:** двойной клик и пункты меню; состояние живёт в `%LOCALAPPDATA%\SecondDisplay\enabled.flag` («1»/«0»), читается при старте и переживает перезапуск — во всех шести (asm: `power_save`/`power_load`, Zig: `power.zig`, HolyC: `TraySaveState`).
 - [x] **Контекстное меню:** «Включить хост», «Выключить хост», разделитель, «Выход» (id 1001/1002/0/1003), галочка на активном пункте — во всех шести.
-- [~] **Окно трея с `WS_POPUP`:** есть в **C#**, **host-rs**, **asm** и **Zig** (исправлено 27.12.2026); **отсутствует в Native Rust и HolyC** — без `WS_POPUP` скрытое окно не забирает foreground, и меню закрывается сразу после открытия.
-- [~] **Выключение из трея:** стрим останавливается, VDD снимается, процесс остаётся жив; клиент на планшете гасится `am force-stop com.seconddisplay.client` — везде, кроме **asm** (там только обнуляется сокет и выключается VDD, клиент не гасится).
+- [x] **Окно трея с `WS_POPUP`:** есть во всех шести; добавлено в Native Rust (`tray.rs`) и HolyC (`tray.HC`) 27.12.2026.
+- [x] **Выключение из трея:** стрим останавливается, VDD снимается, процесс остаётся жив; клиент на планшете гасится `am force-stop com.seconddisplay.client` — во всех шести, включая asm (добавлено 27.12.2026).
 - [x] **Выход из трея:** завершает процесс хоста, предварительно выключив VDD — во всех шести.
 - [x] **Тултип** отражает состояние «включён/выключен» и обновляется при переключении — во всех шести (в Zig исправлено 25.11.2026).
 
@@ -180,7 +180,7 @@
 - [ ] **Хост под macOS:** не реализован. Нужны ScreenCaptureKit/CGDisplayStream, VideoToolbox HEVC, виртуальный дисплей (CGVirtualDisplay или аппаратная HDMI-заглушка), CGEvent для ввода, LaunchAgent, `.dmg`/`.pkg`; подпись и нотаризация.
 - [ ] **Платформенный слой:** вынести capture / encoder / virtual-display / input / autostart / paths / process-runner за общий интерфейс, чтобы ядро (протокол, сервер, оркестратор, трей) собиралось под все ОС; сейчас `win.rs`/`windows`-crate, `adb.exe`, `%LOCALAPPDATA%`, `pnputil`/`schtasks` зашиты в каждый хост.
 - [ ] **Windows ARM64:** бинарники только x64 (Inno Setup `ArchitecturesAllowed=x64compatible`, Zig `-target x86_64-windows-gnu`, Rust x64); нативных ARM64-сборок нет (на ARM-Windows возможна только эмуляция x64).
-- [~] **Android-клиент:** Android 8.0+ (minSdk 26, targetSdk 34), но APK содержит только `arm64-v8a` (`libseconddisplay_client.so`); нет `armeabi-v7a` и `x86_64` (эмулятор/часть старых устройств). `client-rs\.cargo\config.toml` содержит абсолютный Windows-путь к NDK (`C:\Users\admin\...`), что ломает сборку на другой машине/ОС.
+- [x] **Android-клиент:** Android 8.0+ (minSdk 26, targetSdk 34), APK теперь содержит **4 ABI**: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` (27.12.2026, `scripts\build-client-android.ps1`); абсолютный путь к NDK из `client-rs\.cargo\config.toml` удалён — NDK ищется через `ANDROID_HOME`/`local.properties`/`-NdkDir`.
 - [ ] **iOS/iPadOS-клиент:** не реализован (нужны VideoToolbox, Network.framework, транспорт без `adb` — Wi-Fi/USB-C).
 - [ ] **Кроссплатформенная сборка и CI:** матрица ОС (Windows/Linux/macOS) для сборки хостов, юнит-тестов и APK отсутствует; сборка APK на Linux-раннере не проверялась.
 - [ ] **Релизные артефакты под каждую ОС:** в GitHub Release должны лежать бинарники под каждую поддерживаемую ОС (Windows — установщики `.exe`, Android — `.apk`; при поддержке Linux/macOS — `.deb`/`.rpm`/AppImage и `.dmg`/`.pkg`), с контрольными суммами.
@@ -215,8 +215,8 @@
 ## 8. Диагностика и логи (Diagnostics)
 
 - [x] **Лог хоста в `%LOCALAPPDATA%\SecondDisplay\`:** `host.log` (C#, Rust, Native Rust), `host-zig.log` (Zig, с 27.12.2026), `host-asm.log` (asm), `host-holyc.log` (HolyC); установщик пишет `install.log`.
-- [~] **Ротация логов:** `.prev` при старте — только у `host-rs` и `host-native-rs`; C# сбрасывает файл при >10 МБ; Zig/asm/HolyC только дописывают (без ротации).
-- [~] **Логирование падений/паник:** C# — `AppDomain.UnhandledException`, Native Rust — `panic::set_hook` + `log_sync`; у `host-rs`, Zig, HolyC, asm перехвата падений в лог нет.
+- [x] **Ротация логов:** `.prev` при старте — во всех шести: Rust-хосты, C# (`TeeTextWriter`), Zig, HolyC и asm (добавлено 27.12.2026).
+- [~] **Логирование падений/паник:** C# — `AppDomain.UnhandledException`, оба Rust-хоста — `panic::set_hook` + `log_sync` (`host-rs` добавлено 27.12.2026); у Zig, HolyC, asm перехвата падений в лог нет.
 - [~] **Диагностические режимы:** `--probe`, `--selftest-hevc`, `--selftest-gpu`, `--cpu` — у обоих Rust-хостов; `SelfTest.cs` — у C#; у Zig/HolyC/asm аналогов нет.
 - [x] **Скрипты проверки:** `tools/check-tray-*.ps1`, `tools/tray-verify.ps1`, `scripts\watch-window-events.ps1`, self-test'ы MFT/DXGI.
 

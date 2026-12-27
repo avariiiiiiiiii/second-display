@@ -25,6 +25,8 @@ public sealed class StreamingSession : IDisposable
 
     /// <summary>True once a tablet client has actually connected to the server (not just "device on USB").</summary>
     public bool HasClients => _server?.HasClients ?? false;
+    /// <summary>Actual TCP port the server bound to (after Start; ephemeral when constructed with 0).</summary>
+    public int Port => _server?.Port ?? 0;
 
     public StreamingSession(int originX, int originY, int capW, int capH, string? captureDevice, FpsOptions opts)
     {
@@ -72,7 +74,7 @@ public sealed class StreamingSession : IDisposable
         _dxgi = dxgi;
         _gdi = gdi;
 
-        var server = new Server(port: 27315);
+        var server = new Server(port: 0);
         _server = server;
 
         // HEVC hardware encoder (QuickSync via Media Foundation). Even dimensions required.
@@ -217,7 +219,7 @@ public sealed class StreamingSession : IDisposable
 
                 if (encoder == null)
                 {
-                    encoder = new HevcEncoder(encW, encH, TargetFps, bitrate: 12_000_000,
+                    encoder = new HevcEncoder(encW, encH, TargetFps, bitrate: _opts.BitrateMbps * 1_000_000,
                                               d3dDevice: gpu ? dxgi!.Device : null);
                     _encoder = encoder;
                     lastOutputMs = sw.ElapsedMilliseconds;

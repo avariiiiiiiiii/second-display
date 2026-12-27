@@ -200,7 +200,7 @@ impl StreamingSession {
                     bytes2.fetch_add(data.len() as u64, Ordering::Relaxed);
                     server.broadcast_frame(pts, key, data);
                 });
-                match HevcEncoder::new(enc_w, enc_h, target_fps, 12_000_000, d3d, cb) {
+                match HevcEncoder::new(enc_w, enc_h, target_fps, self.opts.bitrate_mbps * 1_000_000, d3d, cb) {
                     Ok(e) => {
                         awaiting_output.store(false, Ordering::Relaxed);
                         last_submit = Instant::now();

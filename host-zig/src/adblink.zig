@@ -289,24 +289,25 @@ pub fn stopClient() void {
     w.runHidden(buf[0..n]);
 }
 
-/// Run adb reverse tcp:27315 tcp:27315 (socket first, hidden exe fallback).
-pub fn setupReverse() void {
+/// Run adb reverse tcp:27315 tcp:<host_port> (socket first, hidden exe fallback).
+pub fn setupReverse(host_port: u16) void {
     adbPathInit();
     var serial: [64]u8 = undefined;
     if (firstDevice(&serial, 1500)) {
         var out: [64]u8 = undefined;
-        const cmd = "reverse:forward:tcp:27315;tcp:27315";
+        var svc_buf: [128]u8 = undefined;
+        const cmd = std.fmt.bufPrint(&svc_buf, "reverse:forward:tcp:27315;tcp:{d}", .{host_port}) catch "reverse:forward:tcp:27315;tcp:27315";
         if (transportExec(serial[0..std.mem.indexOfScalar(u8, &serial, 0) orelse serial.len], cmd, &out, 10000) >= 0) return;
     }
     var cmd: [600]u8 = undefined;
-    const prefix = "\"";
-    const suffix = "\" reverse tcp:27315 tcp:27315";
-    const n = prefix.len + adb_path.len + suffix.len;
-    if (n >= cmd.len) return;
-    @memcpy(cmd[0..prefix.len], prefix);
-    @memcpy(cmd[prefix.len .. prefix.len + adb_path.len], adb_path);
-    @memcpy(cmd[prefix.len + adb_path.len .. n], suffix);
-    w.runHidden(cmd[0..n]);
+    var cmd_len: usize = 0;
+    @memcpy(cmd[0..1], "\"");
+    cmd_len = 1;
+    @memcpy(cmd[cmd_len .. cmd_len + adb_path.len], adb_path);
+    cmd_len += adb_path.len;
+    const suffix = std.fmt.bufPrint(cmd[cmd_len..], "\" reverse tcp:27315 tcp:{d}", .{host_port}) catch return;
+    cmd_len += suffix.len;
+    w.runHidden(cmd[0..cmd_len]);
 }
 
 /// Run adb shell am start for the client (socket first, hidden exe fallback).

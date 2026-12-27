@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install Android NDK, platform-tools and Inno Setup
+        shell: pwsh
+        run: |
+          sdkmanager "ndk;27.0.12077973" "platform-tools"
+          New-Item -ItemType Directory -Force -Path android\platform-tools | Out-Null
+          Copy-Item "$env:ANDROID_HOME\platform-tools\adb.exe","$env:ANDROID_HOME\platform-tools\AdbWinApi.dll","$env:ANDROID_HOME\platform-tools\AdbWinUsbApi.dll" android\platform-tools -Force
+          choco install innosetup -y --no-progress
+
+      - name: Install Zig 0.14.1
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://ziglang.org/download/0.14.1/zig-windows-x86_64-0.14.1.zip" -OutFile zig.zip
+          Expand-Archive zig.zip -DestinationPath zig-dist
+          $zig = Get-ChildItem zig-dist -Recurse -Filter zig.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\zig" | Out-Null
+          Copy-Item $zig.FullName "$env:LOCALAPPDATA\zig\zig.exe" -Force
+
+      - name: Host unit tests
+        shell: pwsh
+        run: |
+          cargo test --manifest-path host-native-rs\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "host-native-rs tests failed" }
+          cargo test --manifest-path host-rs\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "host-rs tests failed" }
+          dotnet test host-c#\SecondDisplay.Host.Tests\SecondDisplay.Host.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw "C# tests failed" }
+
+      - name: Build hosts and Android client
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File host-zig\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "zig host build failed" }
+          powershell -ExecutionPolicy Bypass -File host-asm\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "asm host build failed" }
+          powershell -ExecutionPolicy Bypass -File host-holyc\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "holyc host build failed" }
+          powershell -ExecutionPolicy Bypass -File scripts\build-client-android.ps1
+          if ($LASTEXITCODE -ne 0) { throw "android client build failed" }
+          gradle -p android\SecondDisplay :app:testDebugUnitTest :app:assembleDebug --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "gradle build/test failed" }
+
+      - name: Build all six installers
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Version 1.0.0
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+          Get-FileHash releases\SecondDisplay-*-Setup-1.0.0.exe, releases\android\app-debug.apk -Algorithm SHA256 | Format-Table -AutoSize
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seconddisplay-windows-1.0.0
+          path: |
+            releases/SecondDisplay-*-Setup-1.0.0.exe
+            releases/android/app-debug.apk

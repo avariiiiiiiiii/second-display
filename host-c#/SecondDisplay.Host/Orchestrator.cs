@@ -99,11 +99,12 @@ public sealed class Orchestrator
             try { _vdd.Disable(); DisplayConfig.RestoreExtend(); }
             catch (Exception ex) { Console.WriteLine($"[orchestrator] Startup VDD.Disable failed (not admin?): {ex.Message}"); }
 
-            _adb.StartServer();
-            // Force a clean adb server state at startup: a stale server started at boot with
-            // a different HOME / without ADB_VENDOR_KEYS keeps the tablet "unauthorized" forever.
-            // A fresh server re-reads the keys and the tablet comes up as "device" on its own.
-            _adb.RestartServer("startup");
+            // Start the adb server only when no devices are visible; never kill a working server
+            // (kill-server tears down a live reverse tunnel and forces an unauthorized reconnect).
+            IReadOnlyList<string> initialDevices;
+            try { initialDevices = _adb.ListDevices(); }
+            catch { initialDevices = Array.Empty<string>(); }
+            if (initialDevices.Count == 0) _adb.StartServer();
             Console.WriteLine("[orchestrator] Passive — waiting for tablet...");
 
             while (!ct.IsCancellationRequested)
@@ -294,26 +295,27 @@ public sealed class Orchestrator
                 }
             }
 
-            try
-            {
-                // TCP transport runs through the adb reverse loopback tunnel (127.0.0.1:27315
-                // on the tablet -> host). This is the stable path; RNDIS USB-Ethernet is an
-                // optional future transport where adb reverse would be omitted.
-                _adb.SetupReverse(serial);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[orchestrator] SetupReverse failed: {ex.Message}");
-                return;
-            }
-
             session = new StreamingSession(monitor.X, monitor.Y, monitor.Width, monitor.Height, monitor.Device, _opts);
             sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
             var localSession = session;
             var localSerial = serial;
+            // Start the session first: it binds an ephemeral port, then onServerReady wires the
+            // adb reverse to that exact port and launches the client.
             sessionTask = Task.Run(() =>
-                localSession.Run(sessionCts.Token, onServerReady: () => _adb.LaunchClient(localSerial)));
+                localSession.Run(sessionCts.Token, onServerReady: () =>
+                {
+                    try
+                    {
+                        _adb.SetupReverse(localSerial, localSession.Port);
+                        Console.WriteLine($"[orchestrator] USB bridge: tablet tcp:27315 -> host tcp:{localSession.Port}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[orchestrator] SetupReverse failed: {ex.Message}");
+                    }
+                    _adb.LaunchClient(localSerial);
+                }));
 
             // The tablet may not be in "data transfer" USB mode yet, and switching modes drops the
             // adb reverse tunnel — so don't treat this as connected until a client actually shows up.
@@ -389,7 +391,7 @@ public sealed class Orchestrator
             {
                 lastRetryMs = sw.ElapsedMilliseconds;
                 Console.WriteLine("[orchestrator] Waiting for tablet — re-applying reverse + relaunching client...");
-                try { _adb.SetupReverse(serial); } catch (Exception ex) { Console.WriteLine($"[orchestrator] reverse retry failed: {ex.Message}"); }
+                try { _adb.SetupReverse(serial, session.Port); } catch (Exception ex) { Console.WriteLine($"[orchestrator] reverse retry failed: {ex.Message}"); }
                 _adb.LaunchClient(serial);
             }
 
@@ -500,7 +502,7 @@ public sealed class Orchestrator
                         if (noClientCount % 3 == 1 && (readiness.IsReady || IsAdbTransientFailure(readiness)))
                         {
                             Console.WriteLine($"[orchestrator] Relaunching client ({noClientCount}/{MaxNoClientPolls})...");
-                            try { _adb.SetupReverse(serial); }
+                            try { _adb.SetupReverse(serial, session.Port); }
                             catch (Exception ex) { Console.WriteLine($"[orchestrator] reverse retry failed: {ex.Message}"); }
                             _adb.LaunchClient(serial);
                         }

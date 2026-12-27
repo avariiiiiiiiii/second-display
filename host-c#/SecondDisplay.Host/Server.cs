@@ -28,7 +28,7 @@ public sealed class Server : IDisposable
     private int _udpRefreshRate;
     private CancellationTokenSource _udpCts = new();
 
-    public int Port { get; }
+    public int Port { get; private set; }
 
     public Server(int port = 27315)
     {
@@ -43,6 +43,7 @@ public sealed class Server : IDisposable
     public void Start(int captureWidth, int captureHeight)
     {
         _listener.Start();
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         Console.WriteLine($"Server listening on 0.0.0.0:{Port} (TCP; UDP via RNDIS optional)");
 
         Task.Run(() => AcceptLoop(captureWidth, captureHeight));

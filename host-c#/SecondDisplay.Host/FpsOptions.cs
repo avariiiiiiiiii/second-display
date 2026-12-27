@@ -12,6 +12,7 @@ public sealed class FpsOptions
     public bool ForceGdi;        // --gdi
     public bool ForceCpu;        // --cpu
     public bool ForceGpu;        // --gpu
+    public int BitrateMbps;      // --bitrate <12..20>, default 12
     public int RequestedEncW;    // --encode-width, 0 = same as capture
     public int RequestedEncH;    // --encode-height, 0 = derive from width & capture aspect
     public bool VerboseInput;    // --verbose-input: log every key/touch event (off by default; hot path)
@@ -29,6 +30,8 @@ public sealed class FpsOptions
         bool forceCpu = args.Contains("--cpu");
         bool forceGpu = args.Contains("--gpu");
 
+        int bitrateMbps = int.TryParse(GetArg(args, "--bitrate"), out var _br) ? Math.Clamp(_br, 12, 20) : 12;
+
         int requestedEncW = int.TryParse(GetArg(args, "--encode-width"), out var _encW) && _encW > 0 ? _encW : 0;
         int requestedEncH = int.TryParse(GetArg(args, "--encode-height"), out var _encH) && _encH > 0 ? _encH : 0;
         bool verboseInput = args.Contains("--verbose-input");
@@ -41,6 +44,7 @@ public sealed class FpsOptions
             ForceGdi = forceGdi,
             ForceCpu = forceCpu,
             ForceGpu = forceGpu,
+            BitrateMbps = bitrateMbps,
             RequestedEncW = requestedEncW,
             RequestedEncH = requestedEncH,
             VerboseInput = verboseInput,
