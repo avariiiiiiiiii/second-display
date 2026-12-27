@@ -858,3 +858,10 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 
 - `win.blood`: `enum_monitors()` через `EnumDisplayDevicesA` (ANSI-раскладка `DisplayDeviceA`, `cb=424`), список активных мониторов + `has_vdd_monitor()`.
 - `--probe` теперь печатает мониторы: на машине найдено 2 активных (`\\.\DISPLAY1`, `\\.\DISPLAY2` — Generic PnP Monitor); `blood test` 9/9, `blood build` ok.
+
+
+## 2026-12-27: host-blood COM layer + DXGI adapter probe
+
+- `dxgi.blood`: COM-вызовы через `@indirect` extern service (`com_slot` читает vtable через `std.ffi.Ptr<u64>`), `CreateDXGIFactory1` + `EnumAdapters1` + `Release`; `--dxgi-test` на машине: **dxgi adapters=2**.
+- `package.blood`: `"@indirect"`, `dxgi.dll`, `CreateDXGIFactory1`.
+- `blood check` ok, `blood build` ok.

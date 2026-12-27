@@ -1,0 +1,41 @@
+namespace blood_host
+
+@derive(Copy)
+@repr(C)
+pub struct PtrOut { pub value: u64 }
+
+pub shareable extern service Dxgi {
+    fn create_dxgi_factory1(@ptr iid: [u8], mut out: PtrOut) -> i32 = "CreateDXGIFactory1";
+}
+
+pub shareable extern service ComCall {
+    @indirect fn release(fp: u64, obj: u64) -> i32;
+    @indirect fn enum_adapters1(fp: u64, obj: u64, index: u32, mut out: PtrOut) -> i32;
+}
+
+const IID_IDXGIFACTORY1: [u8; 16] = [0x78u8, 0xAE, 0x0A, 0x77, 0x6F, 0xF2, 0xBA, 0x4D, 0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87]
+
+pub fn com_slot(obj: u64, slot: u64) -> u64 needs { std.Unsafe } {
+    let vtbl = std.ffi.Ptr<u64>.from_raw(obj).read()
+    std.ffi.Ptr<u64>.from_raw(vtbl).read_at(slot)
+}
+
+pub fn com_release(obj: u64) needs { ComCall, std.Unsafe } {
+    let _ = ComCall.release(com_slot(obj, 2u64), obj)
+}
+
+pub fn dxgi_probe() -> u32 needs { Dxgi, ComCall, std.Unsafe } {
+    let out = PtrOut { value: 0u64 }
+    let hr = Dxgi.create_dxgi_factory1(IID_IDXGIFACTORY1[0u64..16u64], mut out)
+    if hr < 0i32 || out.value == 0u64 { return 0u32 }
+    let count: u32 = 0u32
+    while count < 16u32 {
+        let a = PtrOut { value: 0u64 }
+        let hr2 = ComCall.enum_adapters1(com_slot(out.value, 12u64), out.value, count, mut a)
+        if hr2 < 0i32 || a.value == 0u64 { break }
+        com_release(a.value)
+        count += 1u32
+    }
+    com_release(out.value)
+    count
+}

@@ -3,7 +3,7 @@
 Parallel port of the SecondDisplay host written in [Blood](https://blood-lang.org/) (0.0.25, pre-alpha).
 Built side-by-side with the other hosts; the working host is untouched.
 
-## Status (milestone 6, 2026-12-27)
+## Status (milestone 7, 2026-12-27)
 
 Working and tested:
 - Win32 FFI surface (kernel32/user32/shell32/psapi) — mutex, priority, desktop bind, UAC check;
@@ -22,7 +22,9 @@ Server loop now reads TOUCH (0x20) / KEY (0x22) packets and injects them via Sen
 
 Monitor enumeration via `EnumDisplayDevicesA` (`DisplayDeviceA` layout, cb=424) works: `--probe` lists active monitors and detects MTT/VDD.
 
-Not ported yet: tray icon, VDD detach-phantom/debounce, DXGI capture, Media Foundation HEVC encoder, video/cursor streaming, installer.
+- COM layer via `@indirect` ops works: `dxgi.blood` creates `IDXGIFactory1` via `CreateDXGIFactory1` and enumerates adapters (`--dxgi-test` → 2 adapters on this machine).
+
+Not ported yet: DXGI desktop duplication/output capture, Media Foundation HEVC encoder, video/cursor streaming, tray icon, VDD detach-phantom/debounce, installer.
 
 ## Build
 
