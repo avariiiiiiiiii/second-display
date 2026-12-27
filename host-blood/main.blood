@@ -19,7 +19,7 @@ fn probe(adm: bool) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     std.sys.Stdio.write_out("power enabled=${power_load()}\n")?
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let arg0 = std.sys.Env.arg(0u64) ?? ""
     if arg0 == "--version" {
         std.sys.Stdio.write_out("host-blood 0.1.0\n")?
@@ -28,6 +28,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Proc
     if arg0 == "--help" || arg0 == "-h" {
         print_usage()?
         return 0u8
+    }
+    if arg0 == "--listen-test" {
+        let pings = std.sys.Env.arg(1u64) ?? "2"
+        let n = std.num.parse_u64(pings.trim()) ?? 2u64
+        return run_listen_session(n)?
     }
     if arg0 == "--probe" {
         let adm = provide { Shell32 } { is_admin() }

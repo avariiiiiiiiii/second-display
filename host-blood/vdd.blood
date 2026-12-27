@@ -1,0 +1,16 @@
+namespace blood_host
+
+pub const VDD_INSTANCE: str = "ROOT\\DISPLAY\\0000"
+
+fn run_hidden(argv: Vec<str>) needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+pub fn vdd_enable() needs { std.sys.Process } {
+    let _ = std.sys.Process.run(std.sys.argv_command(["pnputil.exe".clone(), "/enable-device".clone(), VDD_INSTANCE.clone()])) catch { _ => return }
+}
+
+pub fn vdd_disable() needs { std.sys.Process } {
+    let _ = std.sys.Process.run(std.sys.argv_command(["pnputil.exe".clone(), "/disable-device".clone(), VDD_INSTANCE.clone()])) catch { _ => return }
+}

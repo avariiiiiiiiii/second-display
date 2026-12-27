@@ -1,0 +1,48 @@
+namespace blood_host
+
+pub fn serve_listener(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), port)
+    std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 16 })?
+}
+
+pub fn read_handshake(client: std.os.Fd) -> bool needs { std.sys.Net } {
+    let rx = std.bytes.Bytes.with_capacity(256)
+    let header: bool = false
+    while !header {
+        let n = std.sys.Net.recv_upto(client, mut rx, 5u64) catch { _ => return false }
+        if n == 0u64 && rx.len() < 5u64 { return false }
+        if rx.len() >= 5u64 { header = true }
+    }
+    let hdr = rx.view_of()
+    if hdr[0] != PKT_HELLO { return false }
+    let len = read_u32_le(hdr, 1u64).to_u64()
+    let need: u64 = 5u64 + len
+    if need > 256u64 { need = 256u64 }
+    while rx.len() < need {
+        let n = std.sys.Net.recv_upto(client, mut rx, need - rx.len()) catch { _ => return false }
+        if n == 0u64 { return false }
+    }
+    true
+}
+
+/// Accepts one client, answers READY and keeps the session alive with PING heartbeats.
+pub fn run_listen_session(max_pings: u64) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let listener = serve_listener(0u16)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { _ => 0u16 }
+    std.sys.Stdio.write_out("LISTEN ${port}\n")?
+    let client = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move client)
+    if !read_handshake(client) { std.sys.Stdio.write_out("handshake failed\n")?; return 1u8 }
+    let ready = build_ready(1920u32, 1280u32, 30u32, 2u8)
+    let _ = std.sys.Net.send(client, ready.view_of()) catch { _ => return 1u8 }
+    std.sys.Stdio.write_out("READY sent\n")?
+    let i: u64 = 0u64
+    while i < max_pings {
+        std.time.sleep(std.time.Duration { ns: 2_000_000_000i64 })
+        let ping = build_ping()
+        let sent = std.sys.Net.send(client, ping.view_of()) catch { _ => break }
+        i += 1u64
+    }
+    0u8
+}

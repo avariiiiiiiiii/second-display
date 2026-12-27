@@ -824,3 +824,11 @@ HolyC, driver-rs) остаются незакоммиченными — это �
 Проверки: `blood check` — ok; `blood test` — **6/6**; `blood build blood_host.main -o host-blood.exe` — ok; `host-blood.exe --probe` на этой машине: `admin=false`, `adb=adb.exe, devices=1`, устройство `192.168.31.211:5555` — «Screen is off / asleep», `desktop bind ok`.
 
 Ещё не портировано: трей, VDD-контроль/оркестратор, инъекция ввода, DXGI capture, Media Foundation HEVC encoder, потоковый сервер, установщик.
+
+
+## 2026-12-27: host-blood milestone 2
+
+- `net.blood`: TCP-сервер на `std.sys.Net` — эфемерный порт (`local_port`), чтение HELLO (5-байтный заголовок + payload), ответ READY `1920x1280@30 codec=2`, PING каждые 2 с (`--listen-test N`).
+- `vdd.blood`: `pnputil /enable-device` и `/disable-device` для `ROOT\DISPLAY\0000` через скрытый `std.sys.Process`.
+- Живая проверка `host-blood.exe --listen-test 2`: `LISTEN 64788` → клиент отправил HELLO → получен READY (18 байт: type=2 len=13 w=1920 h=1280 refresh=30 codec=2) → получен PING (5 байт: type=0x30).
+- `blood check` — ok, `blood test` — 6/6, `blood build` — ok.
