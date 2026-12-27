@@ -47,7 +47,7 @@ jobs:
       - name: Install Zig 0.14.1
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://ziglang.org/download/0.14.1/zig-windows-x86_64-0.14.1.zip" -OutFile zig.zip
+          Invoke-WebRequest -Uri "https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip" -OutFile zig.zip
           Expand-Archive zig.zip -DestinationPath zig-dist
           $zig = Get-ChildItem zig-dist -Recurse -Filter zig.exe | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\zig" | Out-Null
