@@ -427,12 +427,38 @@ pub fn sockClose(s: Socket) void {
 // --------------------------------------------------------------- utilities
 
 var log_buf: [4096]u8 = undefined;
+var log_mutex: std.Thread.Mutex = .{};
+var log_file: ?std.fs.File = null;
+var log_file_tried: bool = false;
+
+/// Open %LOCALAPPDATA%\SecondDisplay\host-zig.log once, in append mode. Release builds
+/// use the Windows GUI subsystem (no console), so the file is the only place the log lives.
+fn openLogFile() void {
+    if (log_file_tried) return;
+    log_file_tried = true;
+    const base = std.process.getEnvVarOwned(std.heap.page_allocator, "LOCALAPPDATA") catch return;
+    defer std.heap.page_allocator.free(base);
+    var dir_buf: [512]u8 = undefined;
+    const dir = std.fmt.bufPrint(&dir_buf, "{s}\\SecondDisplay", .{base}) catch return;
+    std.fs.cwd().makePath(dir) catch {};
+    var path_buf: [600]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}\\SecondDisplay\\host-zig.log", .{base}) catch return;
+    const file = std.fs.createFileAbsolute(path, .{ .truncate = false }) catch return;
+    file.seekFromEnd(0) catch {};
+    log_file = file;
+}
 
 pub fn logz(comptime fmt: []const u8, args: anytype) void {
+    log_mutex.lock();
+    defer log_mutex.unlock();
     const msg = std.fmt.bufPrint(&log_buf, fmt, args) catch return;
     const h = GetStdHandle(0xFFFFFFF5); // STD_OUTPUT_HANDLE
     var written: DWORD = 0;
     _ = WriteFile(h, msg.ptr, @intCast(msg.len), &written, null);
+    openLogFile();
+    if (log_file) |f| {
+        f.writeAll(msg) catch {};
+    }
 }
 
 /// Fire-and-forget hidden process: no console window flash.

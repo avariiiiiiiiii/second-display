@@ -199,7 +199,9 @@ pub fn start() void {
         0,
         utf16z(class_name),
         utf16z("SecondDisplay"),
-        0,
+        // WS_POPUP: a hidden window without it cannot take the foreground, and the
+        // popup menu of the tray closes right after it opens.
+        0x80000000,
         0,
         0,
         0,

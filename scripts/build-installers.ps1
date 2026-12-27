@@ -4,6 +4,7 @@
   Outputs:
     releases\SecondDisplay-Asm-Setup-<ver>*.exe
     releases\SecondDisplay-HolyC-Setup-<ver>*.exe
+    releases\SecondDisplay-Zig-Setup-<ver>.exe
     releases\SecondDisplay-Native-Rust-Setup-<ver>.exe
 
   Usage:
@@ -119,6 +120,13 @@ if ((-not (Test-Path $nativeRustExe)) -and (-not $SkipHostBuild)) {
     if ($LASTEXITCODE -ne 0) { throw "Native Rust host build failed ($LASTEXITCODE)" }
 }
 
+$zigExe = Join-Path $root 'host-zig\bin\seconddisplay-host-zig.exe'
+if ((-not (Test-Path $zigExe)) -and (-not $SkipHostBuild)) {
+    Write-Host "Building Zig Host..." -ForegroundColor Yellow
+    & powershell -ExecutionPolicy Bypass -File (Join-Path $root 'host-zig\build.ps1')
+    if ($LASTEXITCODE -ne 0) { throw "Zig host build failed ($LASTEXITCODE)" }
+}
+
 # ---------------------------------------------------------------- 3) Stage and Compile Hosts
 $allTargets = @(
     @{
@@ -165,6 +173,15 @@ $allTargets = @(
         IsDirectory = $false
         HostName = 'SecondDisplay.Host.Native.exe'
         StagingDir = (Join-Path $root 'build\staging-native-rust')
+    },
+    @{
+        Name = 'Zig'
+        Short = 'Zig'
+        Iss = (Join-Path $root 'installer\SecondDisplay-Zig.iss')
+        HostSource = $zigExe
+        IsDirectory = $false
+        HostName = 'SecondDisplay.Host.Zig.exe'
+        StagingDir = (Join-Path $root 'build\staging-zig')
     }
 )
 
@@ -175,7 +192,7 @@ $targets = if ($Target) {
 }
 
 if (-not $targets -or $targets.Count -eq 0) {
-    throw "No matching targets found for '$Target'. Valid options: Asm, HolyC, CSharp, Rust, Native-Rust"
+    throw "No matching targets found for '$Target'. Valid options: Asm, HolyC, CSharp, Rust, Native-Rust, Zig"
 }
 
 $produced = @()

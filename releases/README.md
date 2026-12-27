@@ -1,7 +1,7 @@
 # Releases
 
 Собранные артефакты проекта. **Бинарники в git не хранятся** (см. `.gitignore`) — они
-публикуются через [GitHub Releases](https://github.com/layfhaker/second-display/releases).
+публикуются через [GitHub Releases](https://github.com/avariiiiiiiiii/second-display/releases).
 Эта папка — только локальная площадка для сборки перед публикацией.
 
 ## Что здесь лежит
@@ -13,14 +13,15 @@
 | `SecondDisplay-HolyC-Setup-1.0.0.exe`  | Единый мультиязычный установщик хоста на **HolyC** |
 | `SecondDisplay-Asm-Setup-1.0.0.exe`    | Единый мультиязычный установщик хоста на **чистом Assembly (x64)** |
 | `SecondDisplay-Rust-Setup-1.0.0.exe`   | Единый мультиязычный установщик хоста на **Rust** |
+| `SecondDisplay-Zig-Setup-1.0.0.exe`    | Единый мультиязычный установщик хоста на **Zig** |
 | `android/app-debug.apk`                | Android-клиент (debug APK, `client-rs` + встроенный ADB Guard) |
 
 ## Как собрать установщики (Windows)
 
-Сборка всех 4 установщиков (или конкретного):
+Сборка всех 6 установщиков (или конкретного):
 
 ```powershell
-# Собрать все 4 установщика:
+# Собрать все 6 установщиков:
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1
 
 # Либо собрать конкретный движок хоста:
@@ -28,21 +29,26 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target CS
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target HolyC
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Asm
 powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Rust
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Native-Rust -Version 0.1.5
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig
+
+# Только перепаковать без пересборки хоста:
+powershell -ExecutionPolicy Bypass -File scripts\build-installers.ps1 -Target Zig -Version 1.0.0 -SkipHostBuild
 ```
 
 Каждый установщик является **мультиязычным** (автоматически определяет системный язык Windows и предлагает выбор Русский / English), содержит встроенный сертификат драйвера VDD, Android APK и инструменты ADB.
 
-Требования: Rust toolchain, JDK 17 + Android SDK + Gradle, Inno Setup 6
+Требования: Rust toolchain, Zig (для `-Target Zig`), JDK 17 + Android SDK + Gradle, Inno Setup 6
 (`winget install JRSoftware.InnoSetup`). Пути ищутся автоматически; можно задать
 `-SdkDir`, `-JavaHome`, `-GradleExe`, `-Iscc`.
 
 Что делает установщик (`installer\SecondDisplay.iss` + `installer\seconddisplay-setup.ps1`):
-- ставит хост в **`%ProgramFiles%\SecondDisplay`** (x64);
+- ставит хост в **`%ProgramFiles%\SecondDisplay (<Engine>)`** (x64);
 - кладёт рядом **`platform-tools\adb.exe`** (хост предпочитает его adb из PATH);
-- регистрирует автозапуск — задачу `SecondDisplayHost` (`--auto`, при входе, `Highest`);
+- регистрирует автозапуск — задачу `SecondDisplayHost<Engine>` (`--auto`, при входе, `Highest`);
 - **обязательно** ставит клиент на подключённый планшет: `adb install -r app-debug.apk`
   (если планшета нет — установщик предупредит и покажет команду для повторного запуска);
-- хост пишет рантайм-лог в **`%LOCALAPPDATA%\SecondDisplay\host.log`**, установщик — в
+- хост пишет рантайм-лог в **`%LOCALAPPDATA%\SecondDisplay\host*.log`**, установщик — в
   `%LOCALAPPDATA%\SecondDisplay\install.log`.
 
 ## Как выложить релиз на GitHub
@@ -59,6 +65,13 @@ gh release create v0.1 `
 ```
 
 ## Журнал релизов
+
+### 2026-12-27 — установщик Zig добавлен в общий конвейер
+
+- `installer\SecondDisplay-Zig.iss` + цель `Zig` в `scripts\build-installers.ps1`.
+- Собран `releases\SecondDisplay-Zig-Setup-1.0.0.exe` (7,99 МБ, RU/EN, APK + ADB + иконка трея).
+- Хост Zig переведён на GUI-подсистему (`--subsystem windows`) и пишет лог в
+  `%LOCALAPPDATA%\SecondDisplay\host-zig.log`.
 
 ### v0.1 — 2026-09-19
 

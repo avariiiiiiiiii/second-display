@@ -717,4 +717,32 @@ HolyC, driver-rs) остаются незакоммиченными — это �
   ругается на USB-отладку и после выхода `SecondDisplay` сам возвращается).
 
 
+## 2026-12-27: установщик Zig в общем конвейере + аудит чек-листа
 
+**Zig добавлен в релизную сборку (было 5 установщиков — стало 6).**
+- `installer/SecondDisplay-Zig.iss`: AppId `{3E7A5C1D-6B42-4D8F-9A10-2C4E8F6B7D93}`, `SecondDisplay.Host.Zig.exe`, задача `SecondDisplayHostZig`, RU/EN, `-PushApk`, снятие задачи при удалении — по образцу Asm/HolyC/Rust.
+- `scripts/build-installers.ps1`: добавлена сборка `host-zig\build.ps1` и цель `Zig`; цели теперь: Asm, HolyC, CSharp, Rust, Native-Rust, Zig.
+- `host-zig/build.ps1`: добавлен `--subsystem windows` (раньше PE-подсистема была console = 3, при запуске из задачи/проводника появлялось окно консоли). Проверено: собранный exe имеет PE subsystem = 2 (GUI).
+- `host-zig/src/win.zig`: `logz` теперь дополнительно пишет в `%LOCALAPPDATA%\SecondDisplay\host-zig.log` (append, мьютекс; stdout дублируется, если есть). Раньше при GUI-подсистеме лог бы пропал. Проверено запуском с временным `LOCALAPPDATA`: файл создан, строки пишутся.
+- `host-zig/src/tray.zig`: окно трея получило стиль `WS_POPUP` (0x80000000) — без него окно не может забрать foreground и контекстное меню закрывается сразу (та же причина, что уже была исправлена в C#/host-rs/asm).
+- Собран `releases/SecondDisplay-Zig-Setup-1.0.0.exe` (7,99 МБ). В staging: `host/SecondDisplay.Host.Zig.exe` + `SecondDisplay.Host.exe` + `seconddisplay.ico`, `platform-tools` (adb + 2 dll), `android/app-debug.apk`, `seconddisplay-setup.ps1`. `releases/README.md` обновлён (таблица 6 установщиков + цель Zig).
+
+**Чек-лист `docs/checklist.md` сверён по коду (аудит 2026-12-27), добавлены Native Rust и Zig.**
+Подтверждено: у всех 6 есть установщик, Program Files, GUI-подсистема, DXGI duplication, курсор, ввод тача/клавиатуры, adb-link, автогранты, трей с `enabled.flag`, VDD off при заблокированном планшете, PING 2 с и stop_client из трея (кроме asm — см. ниже). Найдены и отмечены в чек-листе расхождения:
+- 60/90/120 FPS, адаптивный битрейт 12–20 Мбит/с, UAC-самоэлевация, Working Set watchdog (300 МБ) — не реализованы; собственный IddCx-драйвер (`driver-rs/`) — незавершённый каркас, в проде сторонний MttVDD. Битрейт везде фиксированный 12 Мбит/с; дефолтный потолок FPS 30.
+- Установщик `SecondDisplay-Native-Rust.iss` — без секции `[Run]` и без галочки autostart (запуск только по задаче при следующем входе/вручную); удаление не чистит `%LOCALAPPDATA%\SecondDisplay` ни у одного движка.
+- `OpenDesktopA`+`SetThreadDesktop`: есть в Native Rust, Zig, HolyC, asm; **нет в C# и `host-rs`**.
+- `host-asm`: нет синглтон-мьютекса, `PKT_PING`, stall-watchdog, stop_client из трея, программного HEVC-фоллбэка; в трее нет `WS_POPUP` (у native Rust и HolyC его тоже нет — меню трея закрывается сразу; в Zig исправлено 27.12).
+- Memory watchdog (commit 8 ГБ + live heap) — только `host-rs` и `host-native-rs`; ротация лога `.prev` — только они же; High priority — только C#, оба Rust-хоста; программный HEVC-фоллбэк — C#, Zig, HolyC (Rust-хосты и asm — hardware-only).
+- `cargo test --manifest-path host-native-rs\Cargo.toml`: **3/3** теста `device_readiness` зелёные.
+
+**Что из нововведений Native Rust не портировано в другие версии (по коду 2026-12-27).**
+1. **Эфемерный listen-порт:** `host-native-rs` биндит `port 0`, берёт назначенный ОС порт и делает `adb reverse tcp:27315 tcp:<host_port>` (`StreamingSession::new(..., listen_port)`, `Server::port()`). Все остальные пять хостов биндят фиксированный `27315` и пробрасывают `tcp:27315 tcp:27315`.
+2. **adb-раннер без зависаний и без лишнего kill-server на старте:** `run_process` в native читает пайпы через `PeekNamedPipe` (не блокируется на унаследованных хэндлах), `start-server/kill-server` запускаются с null stdio (`run_process_null_io`), а `Orchestrator::run` стартует сервер только если список устройств пуст. У `host-rs` остался старый `wait_with_output` и `RestartServer("startup")`; C# тоже делает `RestartServer("startup")`. Авто-рестарт adb при `unauthorized`/таймаутах (native, host-rs, C#) в Zig/HolyC/asm отсутствует.
+3. **Паника в лог:** `std::panic::set_hook` с `log_sync("PANIC: ...")` — только в native (`host-rs` без хука; у C# `AppDomain.UnhandledException`; у Zig/HolyC/asm — ничего).
+4. **Привязка к интерактивному десктопу `OpenDesktopA("Default")`+`SetThreadDesktop`:** перенесена в Zig, HolyC, asm, но не в C# и `host-rs`.
+5. **Строгий парсер готовности планшета (raw `mWakefulness/screenState/showing` + 3 юнит-теста):** только в native; остальные парсят `READY/LOCKED/SCREEN_OFF` от shell-скрипта (функционально близко, но тестов нет).
+6. **`--probe` с проверкой `DxgiCapture` по каждому монитору** — только в native.
+7. **stop_client из трея / безусловная подача кадра / teardown MFT / PING 2 с:** перенесены в C#, `host-rs`, Zig, HolyC (коммиты `1a45335`, `532150e`); **в asm не перенесены** `stop_client` и `PING` (безусловная переотправка кадра и свой teardown там есть).
+8. **Memory watchdog и `.prev`-ротация лога** (общие для обоих Rust-хостов) — отсутствуют в C#, Zig, HolyC, asm.
+9. Обратное расхождение (не про порт): в `host-native-rs` (и HolyC) у окна трея нет `WS_POPUP`, тогда как в `host-rs`, C# и asm он есть — контекстное меню трея в native/HolyC нужно чинить (в Zig уже исправлено).
